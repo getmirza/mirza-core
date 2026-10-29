@@ -1,0 +1,17 @@
+[project]
+name = "mirza-core"
+version = "0.0.1"
+description = "Mirza next-version core: conversational agent and harness"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

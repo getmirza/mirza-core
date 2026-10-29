@@ -1,0 +1,127 @@
+# Mirza's own skills — the contract.
+#
+# This file is data, not code. The owner can read and change it without
+# touching Python. tests/test_skills_catalog.py checks it on every run.
+#
+# Fields of each skill:
+#   id               short English name, used in code and logs
+#   name_fa          what the user sees
+#   status           draft = waiting for owner approval; approved = locked
+#   inputs           what kinds of content it accepts
+#   output_language  "source" = same language as the input;
+#                    "target" = the language the user asked for (only translate)
+#   template         sections of the output, in order
+#   free_path        what happens for a user without credit:
+#                      supported: true  -> engine = which free engine runs it
+#                      supported: false -> unsupported_message = message key
+#                                          the user gets immediately
+
+skills:
+  - id: transcribe
+    name_fa: متن کردن صوت
+    status: draft
+    inputs: [voice, audio, video]
+    output_language: source
+    template:
+      - متن کامل
+    free_path:
+      supported: true
+      engine: local_asr        # Shenava-like model on our own server
+
+  - id: ocr
+    name_fa: استخراج متن از عکس و PDF
+    status: draft
+    inputs: [image, pdf]
+    output_language: source
+    template:
+      - متن استخراج‌شده
+    free_path:
+      supported: true
+      engine: local_ocr        # OCR model on our own server
+
+  - id: summary
+    name_fa: خلاصه
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: source
+    template:
+      - خلاصه در چند جمله
+      - نکته‌های اصلی
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: framework
+    name_fa: نظام‌واره (جزوه)
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: source
+    template:
+      - موضوع اصلی
+      - سرفصل‌ها و زیرسرفصل‌ها
+      - مفهوم‌های کلیدی و تعریفشان
+      - نتیجه‌گیری
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: meeting_minutes
+    name_fa: صورت‌جلسه
+    status: draft
+    inputs: [voice, audio, video, text]
+    output_language: source
+    template:
+      - عنوان و تاریخ جلسه
+      - حاضران
+      - دستور جلسه
+      - خلاصهٔ گفت‌وگوها
+      - تصمیم‌ها
+      - کارها (چه کسی، چه کاری، تا کی)
+      - موارد باز
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: translate
+    name_fa: ترجمه
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: target
+    template:
+      - متن ترجمه‌شده
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: subtitle
+    name_fa: زیرنویس
+    status: draft
+    inputs: [audio, video]
+    output_language: source
+    template:
+      - فایل زیرنویس (SRT)
+    free_path:
+      supported: true
+      engine: local_asr
+
+  - id: webpage_read
+    name_fa: خواندن صفحهٔ وب
+    status: draft
+    inputs: [link]
+    output_language: source
+    template:
+      - متن اصلی صفحه
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: youtube_read
+    name_fa: خواندن ویدیوی یوتیوب
+    status: draft
+    inputs: [youtube_link]
+    output_language: source
+    template:
+      - متن کامل
+    free_path:
+      supported: false
+      unsupported_message: free_path.youtube_not_supported
