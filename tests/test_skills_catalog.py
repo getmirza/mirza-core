@@ -5,7 +5,13 @@ Part 2 shows that the checker really catches mistakes, using small
 hand-made broken skills.
 """
 
-from mirza_core.contract.skills import FreePath, Skill, check_skills, load_skills
+from mirza_core.contract.skills import (
+    FreePath,
+    Section,
+    Skill,
+    check_skills,
+    load_skills,
+)
 
 
 # ---------- Part 1: the real catalog ----------
@@ -45,11 +51,11 @@ def _good_skill(**changes):
     """A valid skill. Each test breaks one field of it."""
     fields = dict(
         id="summary",
-        name_fa="خلاصه",
+        name={"fa": "خلاصه"},
         status="draft",
         inputs=["text"],
         output_language="source",
-        template=["خلاصه"],
+        template=[Section(id="short_summary", labels={"fa": "خلاصه"})],
         free_path=FreePath(supported=True, engine="free_provider_llm"),
     )
     fields.update(changes)
@@ -88,4 +94,18 @@ def test_unsupported_without_message_is_caught():
     skill = _good_skill(free_path=FreePath(supported=False))
     assert check_skills([skill]) == [
         "summary: unsupported on free path but has no message"
+    ]
+
+
+def test_missing_name_label_is_caught():
+    # Language is a setting: a skill without a Persian name is a broken contract.
+    assert check_skills([_good_skill(name={})]) == [
+        "summary: name missing languages ['fa']"
+    ]
+
+
+def test_missing_section_label_is_caught():
+    section = Section(id="short_summary", labels={"en": "Summary"})
+    assert check_skills([_good_skill(template=[section])]) == [
+        "summary.short_summary: label missing languages ['fa']"
     ]

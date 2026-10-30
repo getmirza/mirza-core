@@ -12,6 +12,10 @@ import yaml
 # mirza_core/contract/skills.py -> three levels up is the repository root.
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "contract" / "skills.yaml"
 
+# Languages Mirza speaks today. Every user-visible label must exist in each.
+# Adding a language = adding it here and adding its labels in the YAML.
+SUPPORTED_LANGUAGES = {"fa"}
+
 # Every kind of content a skill may accept.
 KNOWN_INPUTS = {
     "voice", "audio", "video", "image", "pdf", "document", "text", "link",
@@ -34,13 +38,20 @@ class FreePath:
 
 
 @dataclass
+class Section:
+    """One part of a skill's output, e.g. "decisions" in meeting minutes."""
+    id: str
+    labels: dict[str, str]   # language code -> what the user sees
+
+
+@dataclass
 class Skill:
     id: str
-    name_fa: str
+    name: dict[str, str]     # language code -> what the user sees
     status: str
     inputs: list[str]
     output_language: str
-    template: list[str]
+    template: list[Section]
     free_path: FreePath
 
 
@@ -50,8 +61,16 @@ def load_skills(path: Path = CATALOG_PATH) -> list[Skill]:
     skills = []
     for entry in data["skills"]:
         free_path = FreePath(**entry.pop("free_path"))
-        skills.append(Skill(free_path=free_path, **entry))
+        template = [_load_section(item) for item in entry.pop("template")]
+        skills.append(Skill(free_path=free_path, template=template, **entry))
     return skills
+
+
+def _load_section(item: dict) -> Section:
+    # In the YAML a section looks like {id: decisions, fa: تصمیم‌ها}:
+    # "id" is the section id, every other key is a language label.
+    labels = {key: value for key, value in item.items() if key != "id"}
+    return Section(id=item["id"], labels=labels)
 
 
 def check_skills(skills: list[Skill]) -> list[str]:
@@ -86,7 +105,26 @@ def _check_one_skill(skill: Skill) -> list[str]:
     if skill.output_language != expected_language:
         problems.append(f"{skill.id}: output_language must be {expected_language}")
 
+    problems += _check_labels(skill)
     problems += _check_free_path(skill)
+    return problems
+
+
+def _check_labels(skill: Skill) -> list[str]:
+    """Every user-visible text must exist in every supported language."""
+    problems = []
+
+    missing = SUPPORTED_LANGUAGES - set(skill.name)
+    if missing:
+        problems.append(f"{skill.id}: name missing languages {sorted(missing)}")
+
+    for section in skill.template:
+        missing = SUPPORTED_LANGUAGES - set(section.labels)
+        if missing:
+            problems.append(
+                f"{skill.id}.{section.id}: label missing languages {sorted(missing)}"
+            )
+
     return problems
 
 
