@@ -16,13 +16,13 @@ REQUIRED_TOOLS = {"get_account_balance"}
 @dataclass
 class ToolSpec:
     id: str
-    description: dict[str, str]   # language code -> what the model reads
+    description: dict[str, str]  # language code -> what the model reads
     arguments: list[str]
 
 
 @dataclass
 class AgentContract:
-    instructions: dict[str, dict[str, str]]   # instruction id -> language -> text
+    instructions: dict[str, dict[str, str]]  # instruction id -> language -> text
     tools: list[ToolSpec]
 
     def instruction_text(self, language: str) -> str:

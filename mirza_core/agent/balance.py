@@ -48,9 +48,9 @@ class SaasQuotaClient:
 
 @dataclass
 class Balance:
-    available: str   # coins the user can use now
-    debt: str        # coins owed ("0" when none)
-    headroom: str    # credit still open (equals available for prepaid users)
+    available: str  # coins the user can use now
+    debt: str  # coins owed ("0" when none)
+    headroom: str  # credit still open (equals available for prepaid users)
     unit: str
 
 
@@ -95,7 +95,7 @@ async def get_account_balance(
     """
     try:
         quota = await source.get_quota(COIN_ASSET, user_id, workspace_id)
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failure means "balance unavailable"
         return {"ok": False, "error": "balance_unavailable"}
     balance = read_balance(quota)
     return {

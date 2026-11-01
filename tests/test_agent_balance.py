@@ -85,6 +85,7 @@ def chat(quota, text, channel="telegram", contract=None):
 
 # ---------- the contract ----------
 
+
 def test_contract_has_no_problems():
     assert check_agent_contract(load_agent_contract()) == []
 
@@ -106,6 +107,7 @@ def test_checker_catches_missing_tool_and_missing_prompt():
 
 # ---------- the tool ----------
 
+
 def run_tool(answer):
     quota = FakeQuota(answer)
     return asyncio.run(get_account_balance(quota, "u1", "w1")), quota
@@ -121,7 +123,9 @@ def test_prepaid_balance():
 def test_postpaid_without_debt():
     result, _ = run_tool(POSTPAID_NO_DEBT)
     assert (result["available"], result["debt"], result["credit_left"]) == (
-        "40", "0", "100",
+        "40",
+        "0",
+        "100",
     )
     assert result["has_debt"] is False
 
@@ -144,6 +148,7 @@ def test_service_down_says_unavailable_not_a_number():
 
 
 # ---------- the chat turn ----------
+
 
 @pytest.mark.parametrize("channel", ["telegram", "bale"])
 @pytest.mark.parametrize("phrasing", PHRASINGS)
