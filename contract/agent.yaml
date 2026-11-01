@@ -1,0 +1,29 @@
+# What the chat agent is told and which tools it may call — the contract.
+#
+# This file is data, not code. The owner can read and change it without
+# touching Python. tests/test_agent_contract.py checks it on every run.
+#
+# Every text has one label per supported language (today only "fa").
+
+# Added to the agent's instructions on every request.
+# Owner rule (2026-11-01): Mirza owns the coin balance; the agent must never
+# claim it cannot see coins, whatever words the user uses.
+instructions:
+  balance:
+    fa: |
+      موجودی سکه، اعتبار و بدهی کاربر مال خود میرزاست و تو به آن دسترسی داری.
+      هر وقت کاربر دربارهٔ سکه، موجودی، اعتبار یا بدهی‌اش پرسید، با هر جمله‌ای
+      که پرسید، حتماً ابزار get_account_balance را صدا بزن و با عددهای همان
+      ابزار جواب بده. هرگز نگو که به سکه‌ها یا موجودی کاربر دسترسی نداری و
+      هرگز نپرس «سکه‌های کدوم برنامه؟». عددی از خودت نساز.
+
+# Tools the agent may call. `description` is what the model reads.
+tools:
+  - id: get_account_balance
+    description:
+      fa: >
+        موجودی سکهٔ کاربر را از حساب خودش در میرزا می‌خواند: سکهٔ در دسترس،
+        بدهی (اگر دارد) و سقف اعتبار باقی‌مانده. برای هر پرسشی دربارهٔ سکه،
+        موجودی، اعتبار یا بدهی صدا بزن.
+    # No arguments: the user is always the person who is chatting.
+    arguments: []
