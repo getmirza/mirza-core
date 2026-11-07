@@ -1,0 +1,132 @@
+# Mirza's own skills — the contract.
+#
+# This file is data, not code. The owner can read and change it without
+# touching Python. tests/test_skills_catalog.py checks it on every run.
+#
+# Language is a setting, not an assumption: every text the user sees has
+# one label per supported language (today only "fa"). Adding a language
+# means adding its labels here, never changing code.
+#
+# Fields of each skill:
+#   id               short English name, used in code and logs
+#   name             what the user sees, one label per language
+#   status           draft = waiting for owner approval; approved = locked
+#   inputs           what kinds of content it accepts
+#   output_language  "source" = same language as the input;
+#                    "target" = the language the user asked for (only translate)
+#   template         sections of the output, in order; each has an id and
+#                    one label per language
+#   free_path        what happens for a user without credit:
+#                      supported: true  -> engine = which free engine runs it
+#                      supported: false -> unsupported_message = message key
+#                                          the user gets immediately
+
+skills:
+  - id: transcribe
+    name: {fa: متن کردن صوت}
+    status: draft
+    inputs: [voice, audio, video]
+    output_language: source
+    template:
+      - {id: full_text, fa: متن کامل}
+    free_path:
+      supported: true
+      engine: local_asr        # Shenava-like model on our own server
+
+  - id: ocr
+    name: {fa: استخراج متن از عکس و PDF}
+    status: draft
+    inputs: [image, pdf]
+    output_language: source
+    template:
+      - {id: extracted_text, fa: متن استخراج‌شده}
+    free_path:
+      supported: true
+      engine: local_ocr        # OCR model on our own server
+
+  - id: summary
+    name: {fa: خلاصه}
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: source
+    template:
+      - {id: short_summary, fa: خلاصه در چند جمله}
+      - {id: key_points, fa: نکته‌های اصلی}
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: framework
+    name: {fa: نظام‌واره (جزوه)}
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: source
+    template:
+      - {id: main_topic, fa: موضوع اصلی}
+      - {id: outline, fa: سرفصل‌ها و زیرسرفصل‌ها}
+      - {id: key_concepts, fa: مفهوم‌های کلیدی و تعریفشان}
+      - {id: conclusion, fa: نتیجه‌گیری}
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: meeting_minutes
+    name: {fa: صورت‌جلسه}
+    status: draft
+    inputs: [voice, audio, video, text]
+    output_language: source
+    template:
+      - {id: title_and_date, fa: عنوان و تاریخ جلسه}
+      - {id: attendees, fa: حاضران}
+      - {id: agenda, fa: دستور جلسه}
+      - {id: discussion, fa: خلاصهٔ گفت‌وگوها}
+      - {id: decisions, fa: تصمیم‌ها}
+      - {id: action_items, fa: "کارها (چه کسی، چه کاری، تا کی)"}
+      - {id: open_items, fa: موارد باز}
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: translate
+    name: {fa: ترجمه}
+    status: draft
+    inputs: [voice, audio, video, image, pdf, document, text, link]
+    output_language: target
+    template:
+      - {id: translated_text, fa: متن ترجمه‌شده}
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: subtitle
+    name: {fa: زیرنویس}
+    status: draft
+    inputs: [audio, video]
+    output_language: source
+    template:
+      - {id: srt_file, fa: فایل زیرنویس (SRT)}
+    free_path:
+      supported: true
+      engine: local_asr
+
+  - id: webpage_read
+    name: {fa: خواندن صفحهٔ وب}
+    status: draft
+    inputs: [link]
+    output_language: source
+    template:
+      - {id: main_text, fa: متن اصلی صفحه}
+    free_path:
+      supported: true
+      engine: free_provider_llm
+
+  - id: youtube_read
+    name: {fa: خواندن ویدیوی یوتیوب}
+    status: draft
+    inputs: [youtube_link]
+    output_language: source
+    template:
+      - {id: full_text, fa: متن کامل}
+    free_path:
+      supported: false
+      unsupported_message: free_path.youtube_not_supported
