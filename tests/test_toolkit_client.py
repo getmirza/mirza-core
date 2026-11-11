@@ -11,7 +11,7 @@ import json
 import httpx
 import pytest
 
-from mirza_core.toolkit.client import AiToolkitClient, ToolkitError
+from mirza_core.toolkit.client import AiToolkitClient, SubmitAmbiguous, TaskState, ToolkitError
 
 BASE = "https://toolkit.example/api/ai/v1"
 KEY = "test-key-not-real"
@@ -107,3 +107,54 @@ def test_server_side_errors_are_retryable(status_code):
     with pytest.raises(ToolkitError) as info:
         asyncio.run(_client(handler).status("t-1"))
     assert info.value.retryable is True
+
+
+def _submit(client):
+    return asyncio.run(
+        client.submit(
+            file_url="https://media.example/a.ogg",
+            user_id="user-1",
+            case_id="case-a",
+            model="mirza-stt",
+        )
+    )
+
+
+def test_submit_timeout_after_send_is_ambiguous():
+    def handler(request):
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    with pytest.raises(SubmitAmbiguous):
+        _submit(_client(handler))
+
+
+def test_submit_server_error_is_ambiguous_because_it_may_have_been_accepted():
+    def handler(request):
+        return httpx.Response(500, json={"detail": "boom"})
+
+    with pytest.raises(SubmitAmbiguous):
+        _submit(_client(handler))
+
+
+def test_submit_connection_refused_is_safe_to_retry():
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(ToolkitError) as info:
+        _submit(_client(handler))
+    assert info.value.retryable is True
+
+
+def test_submit_rate_limit_is_safe_to_retry():
+    def handler(request):
+        return httpx.Response(429, json={"detail": "slow"})
+
+    with pytest.raises(ToolkitError) as info:
+        _submit(_client(handler))
+    assert info.value.retryable is True
+
+
+def test_done_is_not_a_finished_status():
+    # The result route answers a placeholder unless the task is "completed".
+    assert TaskState(status="done").done is False
+    assert TaskState(status="completed").done is True

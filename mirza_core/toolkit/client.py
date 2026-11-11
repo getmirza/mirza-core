@@ -15,8 +15,12 @@ from typing import Protocol
 
 import httpx
 
-DONE_STATUSES = {"completed", "done"}
+# "done" is not final: the result route only answers with the text for "completed".
+DONE_STATUSES = {"completed"}
 FAILED_STATUSES = {"error"}
+# Statuses that mean "still working". Any other status (e.g. "paused") is not
+# trusted to finish, so the activity caps how long it waits for it.
+PENDING_STATUSES = {"draft", "init", "processing"}
 
 
 @dataclass(frozen=True)
@@ -35,12 +39,22 @@ class TaskState:
 
 
 class ToolkitError(Exception):
-    """ai-toolkit answered with an HTTP error. The message never carries the key."""
+    """ai-toolkit could not take the request. The message never carries the key.
 
-    def __init__(self, status_code: int, retryable: bool):
-        super().__init__(f"ai-toolkit answered HTTP {status_code}")
+    retryable=True means the request was not accepted, so a retry cannot bill twice.
+    """
+
+    def __init__(self, status_code: int | None, retryable: bool):
+        detail = f"HTTP {status_code}" if status_code else "not reached"
+        super().__init__(f"ai-toolkit: {detail}")
         self.status_code = status_code
         self.retryable = retryable
+
+
+class SubmitAmbiguous(Exception):
+    """A create request was sent and the answer is missing or an error (timeout, 5xx,
+    reset connection). ai-toolkit may have created the task, so a retry could bill twice.
+    """
 
 
 class TranscriptionClient(Protocol):
@@ -79,7 +93,15 @@ class AiToolkitClient:
             "meta_data": {"case_id": case_id},
         }
         async with self._http() as http:
-            response = await http.post(f"{self._base_url}/transcribes", json=body)
+            try:
+                response = await http.post(f"{self._base_url}/transcribes", json=body)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                # The connection never opened, so nothing was sent.
+                raise ToolkitError(None, retryable=True) from error
+            except httpx.HTTPError as error:
+                raise SubmitAmbiguous() from error
+        if response.status_code >= 500:
+            raise SubmitAmbiguous()
         _raise_for_status(response)
         return response.json()["uid"]
 

@@ -10,6 +10,7 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 
 TRANSCRIBE_ACTIVITY = "transcribe_case"
 RECORD_FAILURE_ACTIVITY = "record_failure"
@@ -20,7 +21,8 @@ class RequestInput:
     case_id: str
     heartbeat_seconds: int = 60
     start_to_close_seconds: int = 7200
-    max_attempts: int = 5
+    # All attempts together may last this long; after that the case fails by name.
+    budget_seconds: int = 86400
 
 
 @dataclass
@@ -40,27 +42,38 @@ class RequestWorkflow:
                 request.case_id,
                 start_to_close_timeout=timedelta(seconds=request.start_to_close_seconds),
                 heartbeat_timeout=timedelta(seconds=request.heartbeat_seconds),
+                schedule_to_close_timeout=timedelta(seconds=request.budget_seconds),
+                # No attempt limit: a dependency that is down only delays the job.
+                # Named final errors (non-retryable) end it earlier.
                 retry_policy=RetryPolicy(
                     initial_interval=timedelta(seconds=1),
                     backoff_coefficient=2.0,
-                    maximum_interval=timedelta(seconds=30),
-                    maximum_attempts=request.max_attempts,
+                    maximum_interval=timedelta(seconds=60),
                 ),
             )
             return RequestResult(status="completed", text_id=text_id)
         except ActivityError as error:
-            reason = _reason(error)
+            reason, message = _reason(error)
+            # Recording the failure also retries without a count limit, within six hours.
             await workflow.execute_activity(
                 RECORD_FAILURE_ACTIVITY,
-                args=[request.case_id, reason],
-                start_to_close_timeout=timedelta(seconds=30),
-                retry_policy=RetryPolicy(maximum_attempts=10),
+                args=[request.case_id, reason, message],
+                start_to_close_timeout=timedelta(seconds=60),
+                schedule_to_close_timeout=timedelta(hours=6),
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=1),
+                    backoff_coefficient=2.0,
+                    maximum_interval=timedelta(seconds=60),
+                ),
             )
             return RequestResult(status="failed", failure_code=reason)
 
 
-def _reason(error: ActivityError) -> str:
+def _reason(error: ActivityError) -> tuple[str, str]:
+    """(machine reason, sentence for the user) from the activity failure."""
     cause = error.cause
     if isinstance(cause, ApplicationError) and cause.type:
-        return cause.type
-    return "transcribe_failed"
+        return cause.type, str(cause.message)
+    if isinstance(cause, TemporalTimeoutError):
+        return "transcribe_timeout", ""
+    return "transcribe_failed", ""

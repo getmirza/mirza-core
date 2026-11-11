@@ -35,10 +35,26 @@ ROUTE = "/api/ai/v1/transcribes"
 class FakeToolkit:
     """Answers like ai-toolkit. Tasks finish after `polls_before_done` status checks."""
 
-    def __init__(self, polls_before_done: int = 2, text: str = "سلام", error_code=None):
+    def __init__(
+        self,
+        polls_before_done: int = 2,
+        text: str = "سلام",
+        error_code=None,
+        status_fail_polls: int = 0,
+        submit_mode: str = "ok",
+        status_override: str | None = None,
+    ):
         self.polls_before_done = polls_before_done
         self.text = text
         self.error_code = error_code
+        # The first N status checks answer 503 (an ai-toolkit outage).
+        self.status_fail_polls = status_fail_polls
+        self.failed_polls = 0
+        # "ok", "accept_then_500" (task created, answer is 500), "reject_429_once".
+        self.submit_mode = submit_mode
+        self._rejected_once = False
+        # Answer this status instead of progressing (e.g. "paused").
+        self.status_override = status_override
         self.submissions: list[dict] = []  # one entry per billed task creation
         self.polls = 0  # status checks, all tasks
         self.bad_keys = 0  # requests with a wrong or missing key
@@ -71,9 +87,14 @@ class FakeToolkit:
                 if self.path != ROUTE:
                     return self._reply(404, b"{}", "application/json")
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                if fake.submit_mode == "reject_429_once" and not fake._rejected_once:
+                    fake._rejected_once = True
+                    return self._reply(429, b'{"detail":"slow down"}', "application/json")
                 with fake._lock:
                     fake.submissions.append(body)
                     uid = f"task-{len(fake.submissions)}"
+                if fake.submit_mode == "accept_then_500":
+                    return self._reply(500, b'{"detail":"boom"}', "application/json")
                 payload = {"uid": uid, "task_status": "init"}
                 self._reply(201, json.dumps(payload).encode(), "application/json")
 
@@ -88,9 +109,14 @@ class FakeToolkit:
                     return self._reply(200, fake.text.encode(), "text/plain; charset=utf-8")
                 with fake._lock:
                     fake.polls += 1
+                    if fake.failed_polls < fake.status_fail_polls:
+                        fake.failed_polls += 1
+                        return self._reply(503, b'{"detail":"outage"}', "application/json")
                     fake._task_polls[uid] = fake._task_polls.get(uid, 0) + 1
                     count = fake._task_polls[uid]
-                if fake.error_code:
+                if fake.status_override:
+                    state = {"task_status": fake.status_override}
+                elif fake.error_code:
                     state = {"task_status": "error", "failure_code": fake.error_code}
                 elif count > fake.polls_before_done:
                     state = {"task_status": "completed", "usage_id": f"usage-{uid}"}
@@ -138,6 +164,8 @@ async def core_rig(
     toolkit: FakeToolkit,
     heartbeat_seconds: int = 5,
     poll_seconds: float = 0.05,
+    outage_budget_seconds: float = 900,
+    unknown_budget_seconds: float = 1800,
 ) -> AsyncIterator[Rig]:
     await connect(mongo_url, db_name)
     async with await WorkflowEnvironment.start_local() as env:
@@ -150,6 +178,9 @@ async def core_rig(
             AiToolkitClient(toolkit.url, TOOLKIT_KEY),
             model="mirza-stt",
             poll_seconds=poll_seconds,
+            outage_budget_seconds=outage_budget_seconds,
+            unknown_budget_seconds=unknown_budget_seconds,
+            save_pause_seconds=0.05,
         )
         async with Worker(
             client,

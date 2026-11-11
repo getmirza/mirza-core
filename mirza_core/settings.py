@@ -17,6 +17,8 @@ class Settings:
     poll_seconds: float
     heartbeat_seconds: int
     start_to_close_seconds: int
+    outage_budget_seconds: float
+    unknown_budget_seconds: float
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -33,4 +35,8 @@ class Settings:
             poll_seconds=float(env.get("MIRZA_CORE_POLL_SECONDS", "5")),
             heartbeat_seconds=int(env.get("MIRZA_CORE_HEARTBEAT_SECONDS", "60")),
             start_to_close_seconds=int(env.get("MIRZA_CORE_START_TO_CLOSE_SECONDS", "7200")),
+            # How long ai-toolkit may be unreachable (5xx, timeouts) before a job fails.
+            outage_budget_seconds=float(env.get("MIRZA_CORE_OUTAGE_BUDGET_SECONDS", "900")),
+            # How long a status other than pending/done/failed (e.g. "paused") may last.
+            unknown_budget_seconds=float(env.get("MIRZA_CORE_UNKNOWN_BUDGET_SECONDS", "1800")),
         )

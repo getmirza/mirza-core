@@ -35,6 +35,8 @@ async def run_worker(settings: Settings) -> None:
         AiToolkitClient(settings.toolkit_base_url, settings.toolkit_api_key),
         model=settings.transcribe_model,
         poll_seconds=settings.poll_seconds,
+        outage_budget_seconds=settings.outage_budget_seconds,
+        unknown_budget_seconds=settings.unknown_budget_seconds,
     )
     worker = Worker(
         client,
