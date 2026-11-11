@@ -11,6 +11,10 @@ from beanie import Document
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, IndexModel
 
+# Unique only for documents that have the field as a string. Missing or null values
+# do not collide (a plain sparse index would still treat null as a value in some cases).
+STRING_ONLY = {"$type": "string"}
+
 ACTIVE_STATUSES = {"received", "transcribing"}
 FINAL_STATUSES = {"completed", "failed"}
 
@@ -37,6 +41,7 @@ class Case(Document):
     file_url: str
     status: str = "received"
     failure_code: str | None = None
+    failure_message: str | None = None  # a sentence for the user, when there is one
     provider_task_uid: str | None = None
     text_id: str | None = None
     steps: list[Step] = Field(default_factory=list)
@@ -47,8 +52,11 @@ class Case(Document):
         name = "cases"
         indexes = [
             IndexModel([("user_id", ASCENDING), ("created_at", ASCENDING)]),
-            # Sparse: cases without an inbound key (none today) do not collide.
-            IndexModel([("inbound_key", ASCENDING)], unique=True, sparse=True),
+            IndexModel(
+                [("inbound_key", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"inbound_key": STRING_ONLY},
+            ),
         ]
 
     @property

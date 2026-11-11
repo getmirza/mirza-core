@@ -6,6 +6,7 @@ never creates a second one. Starting work is idempotent too (the workflow id
 is the case id), so calling start again is safe.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -15,6 +16,11 @@ from mirza_core.case.models import ACTIVE_STATUSES, Case, Step, utcnow
 
 # Kinds of content that the transcribe skill accepts today (contract/skills.yaml).
 TRANSCRIBE_KINDS = {"voice", "audio"}
+
+# A channel bot token must never reach the core or the database. Telegram file
+# URLs contain the token, so the connector uploads the file to media first and
+# passes the media URL. This check refuses a token-bearing URL at the door.
+_CHANNEL_SECRET = re.compile(r"api\.telegram\.org|/bot\d|\d{6,}:[A-Za-z0-9_-]{30,}", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,8 @@ class WorkStarter(Protocol):
 async def accept(message: InboundVoice, starter: WorkStarter) -> Case:
     if message.kind not in TRANSCRIBE_KINDS:
         raise ValueError(f"kind {message.kind!r} is not supported yet")
+    if _CHANNEL_SECRET.search(message.file_url):
+        raise ValueError("file_url looks like a channel URL with a token; send a media URL")
     try:
         case = Case(
             user_id=message.user_id,

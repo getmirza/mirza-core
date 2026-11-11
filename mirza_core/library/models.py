@@ -10,7 +10,7 @@ from beanie import Document
 from pydantic import Field
 from pymongo import ASCENDING, IndexModel
 
-from mirza_core.case.models import utcnow
+from mirza_core.case.models import STRING_ONLY, utcnow
 
 
 class Project(Document):
@@ -20,7 +20,10 @@ class Project(Document):
 
     class Settings:
         name = "projects"
-        indexes = [IndexModel([("owner_id", ASCENDING), ("slug", ASCENDING)])]
+        # One default project per owner, even when two first messages arrive together.
+        indexes = [
+            IndexModel([("owner_id", ASCENDING), ("slug", ASCENDING)], unique=True),
+        ]
 
 
 class Source(Document):
@@ -34,7 +37,13 @@ class Source(Document):
 
     class Settings:
         name = "sources"
-        indexes = [IndexModel([("case_id", ASCENDING)], unique=True, sparse=True)]
+        indexes = [
+            IndexModel(
+                [("case_id", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"case_id": STRING_ONLY},
+            ),
+        ]
 
 
 class Text(Document):
@@ -46,7 +55,8 @@ class Text(Document):
 
     class Settings:
         name = "texts"
-        indexes = [IndexModel([("source_id", ASCENDING)])]
+        # One text per source for now. Versions come with the edit history (piece 2).
+        indexes = [IndexModel([("source_id", ASCENDING)], unique=True)]
 
 
 class Note(Document):

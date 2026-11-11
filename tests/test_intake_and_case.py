@@ -111,3 +111,39 @@ def test_resume_starts_only_unfinished_cases(mongo_url, db_name):
         assert starter.started == [str(unstarted.id)]
 
     asyncio.run(scenario())
+
+
+def test_concurrent_identical_accepts_make_one_case(mongo_url, db_name):
+    async def scenario():
+        await connect(mongo_url, db_name)
+        starter = RecordingStarter()
+        cases = await asyncio.gather(*[accept(_voice("55"), starter) for _ in range(5)])
+        assert len({case.id for case in cases}) == 1
+        assert await Case.count() == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.telegram.org/file/bot123456:AAHk_abcdefghijklmnopqrstuvwxyz12345/voice.oga",
+        "https://media.example/a.oga?token=123456:AAHk_abcdefghijklmnopqrstuvwxyz12345",
+    ],
+)
+def test_a_channel_secret_in_the_file_url_is_refused(mongo_url, db_name, url):
+    async def scenario():
+        await connect(mongo_url, db_name)
+        message = InboundVoice(
+            channel="telegram",
+            chat_id="111",
+            message_id="77",
+            user_id="user-1",
+            kind="voice",
+            file_url=url,
+        )
+        with pytest.raises(ValueError):
+            await accept(message, RecordingStarter())
+        assert await Case.count() == 0
+
+    asyncio.run(scenario())
