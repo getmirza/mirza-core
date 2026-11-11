@@ -19,7 +19,7 @@ from bson import ObjectId
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from mirza_core.case.models import Case
+from mirza_core.case.models import FINAL_STATUSES, Case
 from mirza_core.library.save import save_transcript
 from mirza_core.toolkit.client import ToolkitError, TranscriptionClient
 from mirza_core.workflows.request import RECORD_FAILURE_ACTIVITY, TRANSCRIBE_ACTIVITY
@@ -110,8 +110,8 @@ class TranscribeActivities:
     @activity.defn(name=RECORD_FAILURE_ACTIVITY)
     async def record_failure(self, case_id: str, reason: str) -> None:
         case = await _load(case_id)
-        if case.status == "completed":
-            return  # a finished result is never overwritten by a failure
+        if case.status in FINAL_STATUSES:
+            return  # a finished case (result or first failure) is never overwritten
         case.status = "failed"
         case.failure_code = reason
         for step in case.steps:
