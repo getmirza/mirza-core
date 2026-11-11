@@ -13,7 +13,6 @@ from mirza_core.contract.skills import (
     load_skills,
 )
 
-
 # ---------- Part 1: the real catalog ----------
 
 def test_catalog_has_no_problems():
