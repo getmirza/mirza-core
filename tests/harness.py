@@ -43,6 +43,7 @@ class FakeToolkit:
         status_fail_polls: int = 0,
         submit_mode: str = "ok",
         status_override: str | None = None,
+        honours_key: bool = True,
     ):
         self.polls_before_done = polls_before_done
         self.text = text
@@ -56,6 +57,10 @@ class FakeToolkit:
         # Answer this status instead of progressing (e.g. "paused").
         self.status_override = status_override
         self.submissions: list[dict] = []  # one entry per billed task creation
+        self.replays = 0  # creates answered with an earlier task (same Idempotency-Key)
+        # Like an ai-toolkit before feature/transcribe-idempotency: the key is ignored.
+        self.honours_key = honours_key
+        self._by_key: dict[str, str] = {}
         self.polls = 0  # status checks, all tasks
         self.bad_keys = 0  # requests with a wrong or missing key
         self._task_polls: dict[str, int] = {}
@@ -90,12 +95,24 @@ class FakeToolkit:
                 if fake.submit_mode == "reject_429_once" and not fake._rejected_once:
                     fake._rejected_once = True
                     return self._reply(429, b'{"detail":"slow down"}', "application/json")
+                key = self.headers.get("Idempotency-Key") if fake.honours_key else None
                 with fake._lock:
-                    fake.submissions.append(body)
-                    uid = f"task-{len(fake.submissions)}"
+                    earlier = fake._by_key.get(key) if key else None
+                    if earlier is not None:
+                        fake.replays += 1
+                    else:
+                        fake.submissions.append(body)
+                        uid = f"task-{len(fake.submissions)}"
+                        if key:
+                            fake._by_key[key] = uid
+                if earlier is not None:
+                    payload = {"uid": earlier, "task_status": "init", "idempotency_key": "h"}
+                    return self._reply(200, json.dumps(payload).encode(), "application/json")
                 if fake.submit_mode == "accept_then_500":
                     return self._reply(500, b'{"detail":"boom"}', "application/json")
                 payload = {"uid": uid, "task_status": "init"}
+                if key:
+                    payload["idempotency_key"] = "h"
                 self._reply(201, json.dumps(payload).encode(), "application/json")
 
             def do_GET(self):
@@ -166,6 +183,7 @@ async def core_rig(
     poll_seconds: float = 0.05,
     outage_budget_seconds: float = 900,
     unknown_budget_seconds: float = 1800,
+    idempotent_submit: bool = False,
 ) -> AsyncIterator[Rig]:
     await connect(mongo_url, db_name)
     async with await WorkflowEnvironment.start_local() as env:
@@ -181,6 +199,7 @@ async def core_rig(
             outage_budget_seconds=outage_budget_seconds,
             unknown_budget_seconds=unknown_budget_seconds,
             save_pause_seconds=0.05,
+            idempotent_submit=idempotent_submit,
         )
         async with Worker(
             client,

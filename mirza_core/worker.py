@@ -37,6 +37,7 @@ async def run_worker(settings: Settings) -> None:
         poll_seconds=settings.poll_seconds,
         outage_budget_seconds=settings.outage_budget_seconds,
         unknown_budget_seconds=settings.unknown_budget_seconds,
+        idempotent_submit=settings.idempotent_submit,
     )
     worker = Worker(
         client,

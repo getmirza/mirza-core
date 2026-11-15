@@ -5,15 +5,28 @@ who pays (the user the job is for). Tests use a fake that implements the same
 Protocol; the real client below is what production uses.
 
 Routes used (ai-toolkit, see apps/transcribe/README.md):
-  POST {base}/transcribes               create a task (this is what is billed)
+  POST {base}/transcribes               create a task (this is what is billed);
+                                        with an Idempotency-Key header a repeat of
+                                        the same create returns the first task
   GET  {base}/transcribes/{uid}         task status
   GET  {base}/transcribes/{uid}/result  the text, when completed
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
+
+log = logging.getLogger("mirza_core.toolkit")
+
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+
+
+def submit_key(case_id: str) -> str:
+    """One key per case: every resend of this case's create names the same task."""
+    return f"mirza-core:{case_id}:transcribe"
+
 
 # "done" is not final: the result route only answers with the text for "completed".
 DONE_STATUSES = {"completed"}
@@ -58,7 +71,9 @@ class SubmitAmbiguous(Exception):
 
 
 class TranscriptionClient(Protocol):
-    async def submit(self, *, file_url: str, user_id: str, case_id: str, model: str) -> str: ...
+    async def submit(
+        self, *, file_url: str, user_id: str, case_id: str, model: str, idempotency_key: str
+    ) -> str: ...
 
     async def status(self, task_uid: str) -> TaskState: ...
 
@@ -85,7 +100,9 @@ class AiToolkitClient:
             transport=self._transport,
         )
 
-    async def submit(self, *, file_url: str, user_id: str, case_id: str, model: str) -> str:
+    async def submit(
+        self, *, file_url: str, user_id: str, case_id: str, model: str, idempotency_key: str
+    ) -> str:
         body = {
             "file_url": file_url,
             "model": model,
@@ -94,7 +111,11 @@ class AiToolkitClient:
         }
         async with self._http() as http:
             try:
-                response = await http.post(f"{self._base_url}/transcribes", json=body)
+                response = await http.post(
+                    f"{self._base_url}/transcribes",
+                    json=body,
+                    headers={IDEMPOTENCY_HEADER: idempotency_key},
+                )
             except (httpx.ConnectError, httpx.ConnectTimeout) as error:
                 # The connection never opened, so nothing was sent.
                 raise ToolkitError(None, retryable=True) from error
@@ -103,7 +124,11 @@ class AiToolkitClient:
         if response.status_code >= 500:
             raise SubmitAmbiguous()
         _raise_for_status(response)
-        return response.json()["uid"]
+        data = response.json()
+        if not data.get("idempotency_key"):
+            # This ai-toolkit ignored the key: a resend would make a second task.
+            log.error("ai-toolkit did not store the Idempotency-Key for case %s", case_id)
+        return data["uid"]
 
     async def status(self, task_uid: str) -> TaskState:
         async with self._http() as http:

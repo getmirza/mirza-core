@@ -2,13 +2,15 @@
 
 Rules this file keeps (the reviewer's findings A to C are in the reading guide):
 
-- Submit is the only billed call and it is never repeated after it may have
-  been accepted. A timeout, 5xx or reset after the request was sent makes the
-  submit ambiguous: the case fails with "ارسال نامطمئن" and support gets a log
-  line. A refused request (429, connection never opened) is safe to retry.
-- The task id is saved with an in-place retry of the save only. If the save
-  never works, the id is logged for support and the case fails; the call is
-  not repeated.
+- Submit is the only billed call. Every create of a case carries the same
+  Idempotency-Key (toolkit.client.submit_key), and ai-toolkit answers a repeat
+  with the first task, so a resend can never bill twice.
+- With idempotent_submit on, a lost answer (timeout, 5xx, reset after the
+  request was sent) or a task id that could not be saved is retried: the
+  activity fails as retryable and the next attempt resends the same create.
+  With it off (an ai-toolkit without the key), the case fails with
+  "ارسال نامطمئن" and support gets a log line, as before.
+- A refused request (429, connection never opened) is always safe to retry.
 - Waiting for the result tolerates ai-toolkit outages by time, not by count.
   Each wait sends a heartbeat. The start of an outage and of an unknown status
   is stored on the case, so a restarted worker keeps counting from the same
@@ -34,6 +36,7 @@ from mirza_core.toolkit.client import (
     SubmitAmbiguous,
     ToolkitError,
     TranscriptionClient,
+    submit_key,
 )
 from mirza_core.workflows.request import RECORD_FAILURE_ACTIVITY, TRANSCRIBE_ACTIVITY
 
@@ -57,6 +60,11 @@ def _final(error: ToolkitError) -> ApplicationError:
     )
 
 
+def _resend(reason: str) -> ApplicationError:
+    """Retryable: the next attempt resends the same create under the same key."""
+    return ApplicationError(reason, type="submit_resend", non_retryable=False)
+
+
 class TranscribeActivities:
     def __init__(
         self,
@@ -67,6 +75,7 @@ class TranscribeActivities:
         unknown_budget_seconds: float = 1800,
         save_attempts: int = 6,
         save_pause_seconds: float = 0.5,
+        idempotent_submit: bool = False,
     ):
         self.toolkit = toolkit
         self.model = model
@@ -75,6 +84,7 @@ class TranscribeActivities:
         self.unknown_budget_seconds = unknown_budget_seconds
         self.save_attempts = save_attempts
         self.save_pause_seconds = save_pause_seconds
+        self.idempotent_submit = idempotent_submit
 
     def all(self) -> list:
         return [self.transcribe_case, self.record_failure]
@@ -120,8 +130,16 @@ class TranscribeActivities:
                 user_id=case.user_id,
                 case_id=str(case.id),
                 model=self.model,
+                idempotency_key=submit_key(str(case.id)),
             )
         except SubmitAmbiguous as error:
+            if self.idempotent_submit:
+                case.finish_step("submit", "failed", reason="submit_ambiguous_resend")
+                await case.save()
+                log.warning(
+                    "case %s: submit answer lost; resending the same create", case.case_code
+                )
+                raise _resend("submit answer lost") from error
             case.finish_step("submit", "failed", reason="submit_ambiguous")
             await case.save()
             log.error(
@@ -144,6 +162,13 @@ class TranscribeActivities:
                 pause_seconds=self.save_pause_seconds,
             )
         except Exception as error:  # noqa: BLE001 - the task exists; we only lost its id
+            if self.idempotent_submit:
+                log.warning(
+                    "case %s: task %s id not saved; the resend will name it again",
+                    case.case_code,
+                    uid,
+                )
+                raise _resend("task id not saved") from error
             log.error(
                 "case %s: task %s was created but its id could not be saved; "
                 "support must reconcile it",
