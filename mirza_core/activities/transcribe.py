@@ -9,8 +9,9 @@ Rules this file keeps (the reviewer's findings A to C are in the reading guide):
   request was sent) or a task id that could not be saved is retried: the
   activity fails as retryable and the next attempt resends the same create.
   Resending stops after the outage budget (counted from the first lost answer,
-  stored on the case), and stops at once when this ai-toolkit was seen ignoring
-  the key (a rollback). With it off, or past those limits, the case fails with
+  stored on the case), and happens only once an answer has shown this
+  ai-toolkit stores the key (so not after a rollback, nor before the first
+  answer after a worker restart). With it off, or past those limits, the case fails with
   "ارسال نامطمئن" and support gets a log line, as before.
 - A refused request (429, connection never opened) is always safe to retry.
 - Waiting for the result tolerates ai-toolkit outages by time, not by count.
@@ -185,11 +186,12 @@ class TranscribeActivities:
     def _may_resend(self, case: Case) -> bool:
         """Say if a lost create may be sent again under the same key.
 
-        Only with the setting on, while this ai-toolkit is not known to ignore the
-        key, and within the outage budget counted from the first lost answer (kept
+        Only with the setting on, once an answer from this ai-toolkit has shown
+        that it stores the key (not just after a worker restart), and within the
+        outage budget counted from the first lost answer (kept
         on the case, so a restarted worker counts from the same moment).
         """
-        if not self.idempotent_submit or getattr(self.toolkit, "honours_key", None) is False:
+        if not self.idempotent_submit or getattr(self.toolkit, "honours_key", None) is not True:
             return False
         step = case.begin_step("submit")
         since = step.detail.setdefault("resend_since", utcnow().isoformat())
