@@ -19,6 +19,10 @@ class Settings:
     start_to_close_seconds: int
     outage_budget_seconds: float
     unknown_budget_seconds: float
+    # Resend a create whose answer was lost, under the same Idempotency-Key.
+    # Turn on only once ai-toolkit honours the key (feature/transcribe-idempotency);
+    # an ai-toolkit without it would make a second task and bill twice.
+    idempotent_submit: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -39,4 +43,6 @@ class Settings:
             outage_budget_seconds=float(env.get("MIRZA_CORE_OUTAGE_BUDGET_SECONDS", "900")),
             # How long a status other than pending/done/failed (e.g. "paused") may last.
             unknown_budget_seconds=float(env.get("MIRZA_CORE_UNKNOWN_BUDGET_SECONDS", "1800")),
+            idempotent_submit=env.get("MIRZA_CORE_IDEMPOTENT_SUBMIT", "").lower()
+            in {"1", "true", "yes"},
         )

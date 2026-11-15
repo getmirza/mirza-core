@@ -11,7 +11,13 @@ import json
 import httpx
 import pytest
 
-from mirza_core.toolkit.client import AiToolkitClient, SubmitAmbiguous, TaskState, ToolkitError
+from mirza_core.toolkit.client import (
+    AiToolkitClient,
+    SubmitAmbiguous,
+    TaskState,
+    ToolkitError,
+    submit_key,
+)
 
 BASE = "https://toolkit.example/api/ai/v1"
 KEY = "test-key-not-real"
@@ -37,6 +43,7 @@ def test_submit_sends_key_user_and_case_and_returns_uid():
             user_id="user-1",
             case_id="case-a",
             model="mirza-stt",
+            idempotency_key="mirza-core:case-a:transcribe",
         )
     )
     assert uid == "t-1"
@@ -92,6 +99,7 @@ def test_client_error_is_not_retryable_and_hides_the_key():
                 user_id="user-1",
                 case_id="case-a",
                 model="mirza-stt",
+                idempotency_key="mirza-core:case-a:transcribe",
             )
         )
     assert info.value.status_code == 401
@@ -116,6 +124,7 @@ def _submit(client):
             user_id="user-1",
             case_id="case-a",
             model="mirza-stt",
+            idempotency_key="mirza-core:case-a:transcribe",
         )
     )
 
@@ -158,3 +167,43 @@ def test_done_is_not_a_finished_status():
     # The result route answers a placeholder unless the task is "completed".
     assert TaskState(status="done").done is False
     assert TaskState(status="completed").done is True
+
+
+def test_submit_names_the_case_in_an_idempotency_key():
+    seen = {}
+
+    def handler(request):
+        seen["key"] = request.headers.get("Idempotency-Key")
+        return httpx.Response(201, json={"uid": "t-1", "idempotency_key": "stored"})
+
+    assert _submit(_client(handler)) == "t-1"
+    assert seen["key"] == "mirza-core:case-a:transcribe"
+    assert submit_key("case-a") == seen["key"]
+
+
+def test_a_repeat_answered_with_the_first_task_returns_its_uid():
+    def handler(request):
+        return httpx.Response(200, json={"uid": "t-first", "idempotency_key": "stored"})
+
+    assert _submit(_client(handler)) == "t-first"
+
+
+def test_an_ai_toolkit_that_ignores_the_key_is_logged(caplog):
+    def handler(request):
+        return httpx.Response(201, json={"uid": "t-1", "task_status": "init"})
+
+    with caplog.at_level("ERROR", logger="mirza_core.toolkit"):
+        _submit(_client(handler))
+    assert "did not store the Idempotency-Key" in caplog.text
+
+
+def test_resending_is_off_until_it_is_turned_on():
+    from mirza_core.settings import Settings
+
+    env = {
+        "MIRZA_CORE_MONGO_URL": "m",
+        "MIRZA_CORE_TOOLKIT_URL": "u",
+        "MIRZA_CORE_TOOLKIT_API_KEY": "k",
+    }
+    assert Settings.from_env(env).idempotent_submit is False
+    assert Settings.from_env({**env, "MIRZA_CORE_IDEMPOTENT_SUBMIT": "true"}).idempotent_submit

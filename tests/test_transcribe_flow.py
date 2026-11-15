@@ -154,6 +154,121 @@ def test_ambiguous_submit_fails_clearly_and_is_never_resubmitted(mongo_url, db_n
     asyncio.run(scenario())
 
 
+def test_lost_submit_answer_is_resent_and_billed_once(mongo_url, db_name):
+    """ai-toolkit made the task but its answer was a 500; the resend names the same task."""
+
+    async def scenario():
+        toolkit = FakeToolkit(polls_before_done=1)
+        try:
+            async with core_rig(mongo_url, db_name, toolkit=toolkit, idempotent_submit=True) as rig:
+                warm = await wait_for_case((await rig.submit_voice("1")).id, is_final)
+                assert warm.status == "completed"  # its answer showed the key is stored
+                toolkit.submit_mode = "accept_then_500"
+                done = await wait_for_case((await rig.submit_voice("2")).id, is_final)
+                assert done.status == "completed", done.failure_code
+                assert len(toolkit.submissions) == 2  # one task per case, one charge each
+                assert toolkit.replays >= 1
+                assert done.provider_task_uid == "task-2"
+        finally:
+            toolkit.close()
+
+    asyncio.run(scenario())
+
+
+def test_task_id_not_saved_is_resent_and_billed_once(mongo_url, db_name, monkeypatch):
+    """The task was made but saving its id failed; the resend gets the same id back."""
+    from mirza_core.activities import transcribe as activity
+
+    real = activity.retry_action
+    calls = {"n": 0}
+
+    async def first_save_dies(action, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("database down")
+        return await real(action, **kwargs)
+
+    monkeypatch.setattr(activity, "retry_action", first_save_dies)
+
+    async def scenario():
+        toolkit = FakeToolkit(polls_before_done=1)
+        try:
+            async with core_rig(mongo_url, db_name, toolkit=toolkit, idempotent_submit=True) as rig:
+                case = await rig.submit_voice()
+                done = await wait_for_case(case.id, is_final)
+                assert done.status == "completed", done.failure_code
+                assert len(toolkit.submissions) == 1
+                assert toolkit.replays == 1
+        finally:
+            toolkit.close()
+
+    asyncio.run(scenario())
+
+
+def test_no_resend_once_ai_toolkit_is_seen_ignoring_the_key(mongo_url, db_name):
+    """After a rollback to an ai-toolkit without the key, a lost answer fails as before."""
+
+    async def scenario():
+        toolkit = FakeToolkit(polls_before_done=1, honours_key=False)
+        try:
+            async with core_rig(mongo_url, db_name, toolkit=toolkit, idempotent_submit=True) as rig:
+                first = await wait_for_case((await rig.submit_voice("1")).id, is_final)
+                assert first.status == "completed"  # its answer showed the key was ignored
+                toolkit.submit_mode = "accept_then_500"
+                second = await wait_for_case((await rig.submit_voice("2")).id, is_final)
+                assert second.status == "failed"
+                assert second.failure_code == "submit_ambiguous"
+                await asyncio.sleep(0.5)
+                assert len(toolkit.submissions) == 2  # no second task for case 2
+        finally:
+            toolkit.close()
+
+    asyncio.run(scenario())
+
+
+def test_resending_stops_after_the_outage_budget(mongo_url, db_name):
+    async def scenario():
+        toolkit = FakeToolkit(polls_before_done=1)
+        try:
+            async with core_rig(
+                mongo_url,
+                db_name,
+                toolkit=toolkit,
+                idempotent_submit=True,
+                outage_budget_seconds=1,
+            ) as rig:
+                await wait_for_case((await rig.submit_voice("1")).id, is_final)
+                toolkit.submit_mode = "always_500"
+                case = await rig.submit_voice("2")
+                done = await wait_for_case(case.id, is_final, timeout=60)
+                assert done.status == "failed"
+                assert done.failure_code == "submit_ambiguous"
+                assert len(toolkit.submissions) == 2  # every resend named case 2's task
+                assert toolkit.replays >= 1
+        finally:
+            toolkit.close()
+
+    asyncio.run(scenario())
+
+
+def test_no_resend_before_any_answer_after_a_restart(mongo_url, db_name):
+    """Right after a worker starts it is not yet known that ai-toolkit stores the key."""
+
+    async def scenario():
+        toolkit = FakeToolkit(submit_mode="accept_then_500")
+        try:
+            async with core_rig(mongo_url, db_name, toolkit=toolkit, idempotent_submit=True) as rig:
+                done = await wait_for_case((await rig.submit_voice()).id, is_final)
+                assert done.failure_code == "submit_ambiguous"
+                await asyncio.sleep(0.5)
+                assert len(toolkit.submissions) == 1
+                assert toolkit.replays == 0
+        finally:
+            toolkit.close()
+
+    asyncio.run(scenario())
+
+
 def test_rate_limited_submit_is_safe_to_retry(mongo_url, db_name):
     async def scenario():
         toolkit = FakeToolkit(polls_before_done=1, submit_mode="reject_429_once")

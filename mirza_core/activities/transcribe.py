@@ -2,13 +2,18 @@
 
 Rules this file keeps (the reviewer's findings A to C are in the reading guide):
 
-- Submit is the only billed call and it is never repeated after it may have
-  been accepted. A timeout, 5xx or reset after the request was sent makes the
-  submit ambiguous: the case fails with "ارسال نامطمئن" and support gets a log
-  line. A refused request (429, connection never opened) is safe to retry.
-- The task id is saved with an in-place retry of the save only. If the save
-  never works, the id is logged for support and the case fails; the call is
-  not repeated.
+- Submit is the only billed call. Every create of a case carries the same
+  Idempotency-Key (toolkit.client.submit_key), and ai-toolkit answers a repeat
+  with the first task, so a resend can never bill twice.
+- With idempotent_submit on, a lost answer (timeout, 5xx, reset after the
+  request was sent) or a task id that could not be saved is retried: the
+  activity fails as retryable and the next attempt resends the same create.
+  Resending stops after the outage budget (counted from the first lost answer,
+  stored on the case), and happens only once an answer has shown this
+  ai-toolkit stores the key (so not after a rollback, nor before the first
+  answer after a worker restart). With it off, or past those limits, the case fails with
+  "ارسال نامطمئن" and support gets a log line, as before.
+- A refused request (429, connection never opened) is always safe to retry.
 - Waiting for the result tolerates ai-toolkit outages by time, not by count.
   Each wait sends a heartbeat. The start of an outage and of an unknown status
   is stored on the case, so a restarted worker keeps counting from the same
@@ -34,6 +39,7 @@ from mirza_core.toolkit.client import (
     SubmitAmbiguous,
     ToolkitError,
     TranscriptionClient,
+    submit_key,
 )
 from mirza_core.workflows.request import RECORD_FAILURE_ACTIVITY, TRANSCRIBE_ACTIVITY
 
@@ -57,6 +63,11 @@ def _final(error: ToolkitError) -> ApplicationError:
     )
 
 
+def _resend(reason: str) -> ApplicationError:
+    """Retryable: the next attempt resends the same create under the same key."""
+    return ApplicationError(reason, type="submit_resend", non_retryable=False)
+
+
 class TranscribeActivities:
     def __init__(
         self,
@@ -67,6 +78,7 @@ class TranscribeActivities:
         unknown_budget_seconds: float = 1800,
         save_attempts: int = 6,
         save_pause_seconds: float = 0.5,
+        idempotent_submit: bool = False,
     ):
         self.toolkit = toolkit
         self.model = model
@@ -75,6 +87,7 @@ class TranscribeActivities:
         self.unknown_budget_seconds = unknown_budget_seconds
         self.save_attempts = save_attempts
         self.save_pause_seconds = save_pause_seconds
+        self.idempotent_submit = idempotent_submit
 
     def all(self) -> list:
         return [self.transcribe_case, self.record_failure]
@@ -120,8 +133,16 @@ class TranscribeActivities:
                 user_id=case.user_id,
                 case_id=str(case.id),
                 model=self.model,
+                idempotency_key=submit_key(str(case.id)),
             )
         except SubmitAmbiguous as error:
+            if self._may_resend(case):
+                case.finish_step("submit", "failed", reason="submit_ambiguous_resend")
+                await case.save()
+                log.warning(
+                    "case %s: submit answer lost; resending the same create", case.case_code
+                )
+                raise _resend("submit answer lost") from error
             case.finish_step("submit", "failed", reason="submit_ambiguous")
             await case.save()
             log.error(
@@ -144,6 +165,13 @@ class TranscribeActivities:
                 pause_seconds=self.save_pause_seconds,
             )
         except Exception as error:  # noqa: BLE001 - the task exists; we only lost its id
+            if self._may_resend(case):
+                log.warning(
+                    "case %s: task %s id not saved; the resend will name it again",
+                    case.case_code,
+                    uid,
+                )
+                raise _resend("task id not saved") from error
             log.error(
                 "case %s: task %s was created but its id could not be saved; "
                 "support must reconcile it",
@@ -154,6 +182,21 @@ class TranscribeActivities:
                 AMBIGUOUS_SUBMIT_MESSAGE, type="submit_ambiguous", non_retryable=True
             ) from error
         log.info("case %s submitted task %s", case.case_code, uid)
+
+    def _may_resend(self, case: Case) -> bool:
+        """Say if a lost create may be sent again under the same key.
+
+        Only with the setting on, once an answer from this ai-toolkit has shown
+        that it stores the key (not just after a worker restart), and within the
+        outage budget counted from the first lost answer (kept
+        on the case, so a restarted worker counts from the same moment).
+        """
+        if not self.idempotent_submit or getattr(self.toolkit, "honours_key", None) is not True:
+            return False
+        step = case.begin_step("submit")
+        since = step.detail.setdefault("resend_since", utcnow().isoformat())
+        spent = (utcnow() - datetime.fromisoformat(since)).total_seconds()
+        return spent <= self.outage_budget_seconds
 
     async def _wait_for_result(self, case: Case, uid: str):
         case.begin_step("transcribe")
