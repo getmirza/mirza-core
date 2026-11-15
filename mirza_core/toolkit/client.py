@@ -92,6 +92,10 @@ class AiToolkitClient:
         self._api_key = api_key
         self._timeout = timeout
         self._transport = transport
+        # Learned from each create's answer: None until the first one. False means
+        # this ai-toolkit ignores the key (e.g. after a rollback), so a resend
+        # could bill twice and must not happen.
+        self.honours_key: bool | None = None
 
     def _http(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -125,7 +129,8 @@ class AiToolkitClient:
             raise SubmitAmbiguous()
         _raise_for_status(response)
         data = response.json()
-        if not data.get("idempotency_key"):
+        self.honours_key = bool(data.get("idempotency_key"))
+        if not self.honours_key:
             # This ai-toolkit ignored the key: a resend would make a second task.
             log.error("ai-toolkit did not store the Idempotency-Key for case %s", case_id)
         return data["uid"]

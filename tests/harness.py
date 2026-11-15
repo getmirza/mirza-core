@@ -51,7 +51,8 @@ class FakeToolkit:
         # The first N status checks answer 503 (an ai-toolkit outage).
         self.status_fail_polls = status_fail_polls
         self.failed_polls = 0
-        # "ok", "accept_then_500" (task created, answer is 500), "reject_429_once".
+        # "ok", "accept_then_500" (task created, answer is 500), "reject_429_once",
+        # "always_500" (like accept_then_500, and every resend's answer is lost too).
         self.submit_mode = submit_mode
         self._rejected_once = False
         # Answer this status instead of progressing (e.g. "paused").
@@ -105,10 +106,12 @@ class FakeToolkit:
                         uid = f"task-{len(fake.submissions)}"
                         if key:
                             fake._by_key[key] = uid
+                if earlier is not None and fake.submit_mode == "always_500":
+                    return self._reply(500, b'{"detail":"boom"}', "application/json")
                 if earlier is not None:
                     payload = {"uid": earlier, "task_status": "init", "idempotency_key": "h"}
                     return self._reply(200, json.dumps(payload).encode(), "application/json")
-                if fake.submit_mode == "accept_then_500":
+                if fake.submit_mode in {"accept_then_500", "always_500"}:
                     return self._reply(500, b'{"detail":"boom"}', "application/json")
                 payload = {"uid": uid, "task_status": "init"}
                 if key:

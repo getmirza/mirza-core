@@ -8,7 +8,9 @@ Rules this file keeps (the reviewer's findings A to C are in the reading guide):
 - With idempotent_submit on, a lost answer (timeout, 5xx, reset after the
   request was sent) or a task id that could not be saved is retried: the
   activity fails as retryable and the next attempt resends the same create.
-  With it off (an ai-toolkit without the key), the case fails with
+  Resending stops after the outage budget (counted from the first lost answer,
+  stored on the case), and stops at once when this ai-toolkit was seen ignoring
+  the key (a rollback). With it off, or past those limits, the case fails with
   "ارسال نامطمئن" and support gets a log line, as before.
 - A refused request (429, connection never opened) is always safe to retry.
 - Waiting for the result tolerates ai-toolkit outages by time, not by count.
@@ -133,7 +135,7 @@ class TranscribeActivities:
                 idempotency_key=submit_key(str(case.id)),
             )
         except SubmitAmbiguous as error:
-            if self.idempotent_submit:
+            if self._may_resend(case):
                 case.finish_step("submit", "failed", reason="submit_ambiguous_resend")
                 await case.save()
                 log.warning(
@@ -162,7 +164,7 @@ class TranscribeActivities:
                 pause_seconds=self.save_pause_seconds,
             )
         except Exception as error:  # noqa: BLE001 - the task exists; we only lost its id
-            if self.idempotent_submit:
+            if self._may_resend(case):
                 log.warning(
                     "case %s: task %s id not saved; the resend will name it again",
                     case.case_code,
@@ -179,6 +181,20 @@ class TranscribeActivities:
                 AMBIGUOUS_SUBMIT_MESSAGE, type="submit_ambiguous", non_retryable=True
             ) from error
         log.info("case %s submitted task %s", case.case_code, uid)
+
+    def _may_resend(self, case: Case) -> bool:
+        """Say if a lost create may be sent again under the same key.
+
+        Only with the setting on, while this ai-toolkit is not known to ignore the
+        key, and within the outage budget counted from the first lost answer (kept
+        on the case, so a restarted worker counts from the same moment).
+        """
+        if not self.idempotent_submit or getattr(self.toolkit, "honours_key", None) is False:
+            return False
+        step = case.begin_step("submit")
+        since = step.detail.setdefault("resend_since", utcnow().isoformat())
+        spent = (utcnow() - datetime.fromisoformat(since)).total_seconds()
+        return spent <= self.outage_budget_seconds
 
     async def _wait_for_result(self, case: Case, uid: str):
         case.begin_step("transcribe")
