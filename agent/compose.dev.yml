@@ -1,0 +1,14 @@
+# Development bot only. Secrets: ~/.config/mirza/agent-dev-bot.env (never in git).
+name: mirza-agent-dev
+services:
+  bot:
+    build: .
+    env_file: ${HOME}/.config/mirza/agent-dev-bot.env
+    environment: { AGENT_MODEL: openai/gpt-6-luna, DATA_DIR: /app/data }
+    volumes: [session:/app/data]
+    networks: [mongo-net]
+    restart: unless-stopped
+    mem_limit: 1g
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+volumes: { session: {} }
+networks: { mongo-net: { external: true } }
