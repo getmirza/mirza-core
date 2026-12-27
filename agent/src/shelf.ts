@@ -13,6 +13,8 @@ export class Shelf {
   private asked: Removal[] = [];
   private answering = new Map<string, Promise<string>>();
   replyTo?: string;
+  /** While a standing order runs: the one file it may rename ("" = none), and nothing is removed. */
+  only?: string;
   constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">, private madeFrom: (id: string) => string | undefined = () => undefined) {}
 
   async open(): Promise<void> {
@@ -46,6 +48,7 @@ export class Shelf {
     if (origin) throw new Error(`a made file is not kept in the library. Another name for it: make_output again with title and source ${origin}. If the user may mean the file it was made from, use ${origin} here`);
     if (found.some((f) => !f)) throw new Error("only files of the library; take their ids from library_list or library_search");
     const files = found.map((f) => ({ id: f!.id, title: f!.title, day: withPersianDate(f!).persian_date }));
+    if (this.only !== undefined && (a.action !== "rename" || files[0]!.id !== this.only)) throw new Error("a standing order may only rename the new file it is about");
     if (a.action === "rename") {
       const title = a.title?.trim().slice(0, 200);
       if (!title || files.length !== 1) throw new Error("rename needs one id and a title");

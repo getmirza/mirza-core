@@ -37,6 +37,7 @@ async function open(who: Who, grant: string): Promise<Person> {
   const outputs = new Outputs(dir, actor, VERSION, lib, new Toolkit(botUrl, bot.auth), bot);
   const shelf = new Shelf(`${dir}/${actor}.removals.json`, lib, bot, (id) => outputs.madeFrom(id));
   const standing = new Standing(`${dir}/${actor}${ORDERS}`, (after) => filesSince(mongo, who.user_id, after), bot);
+  outputs.onBroke = (run) => standing.broke(run);
   await Promise.all([outputs.open(), shelf.open(), standing.open()]);
   return { bot, outputs, shelf, standing, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, standing, bot, model }, store, actor, () => bot.grant) };
 }

@@ -12,8 +12,10 @@ import { writeWhole } from "./session.ts";
 
 export const DAILY = 10; // runs of one user in one day, all orders together; the rest waits for the next day
 const MAX_ORDERS = 10;
-const CONFIRM_MS = 60 * 60_000;
-const LOST_MS = 10 * 60_000; // given to the bot but never started: it was restarted in between
+const HOUR_MS = 60 * 60_000;
+const CONFIRM_MS = HOUR_MS;
+const LOST_MS = 10 * 60_000; // given to the bot but never started, or never ended: something was restarted in between
+const FILE_MS = 48 * HOUR_MS; // after many files at once the rest is not made up for all week
 const TRIES = 3;
 const FILES: Record<string, string> = { any: "پرونده‌ی", recording: "ضبط", document: "سند", link: "لینک" };
 const DAYS = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"]; // 0 = Sunday
@@ -26,6 +28,8 @@ export interface Order {
   /** Signed by the bot, from the message that made the order: names who pays. Only the bot can renew it. */
   grant: string;
   state: "asked" | "on" | "off" | "declined"; since?: string; why?: string; told: boolean; said?: string; runs: Run[];
+  /** An order that was off and is asked for again: this one takes its place after the yes. */
+  replaces?: string;
 }
 /** One run for the bot to start. */
 export interface Due { run: string; order: string; grant: string; place: "app" | "chat"; task: string; title?: string }
@@ -46,8 +50,8 @@ export class Standing {
   private orders: Order[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   replyTo?: string;
-  /** True while an order itself runs: it may not make or change orders. */
-  running = false;
+  /** Set while an order itself runs, with the file it is about: nobody is there to notice what it changes. */
+  running: { file?: string } | null = null;
   constructor(private file: string, private filesSince: (after: Date) => Promise<Source[]>, private bot: Pick<Bot, "confirm" | "grant">, private now = () => Date.now()) {}
 
   async open(): Promise<void> {
@@ -69,7 +73,7 @@ export class Standing {
     return {
       name: "standing_order",
       label: "order",
-      description: "What you do by yourself from now on, for each new file or at a time of day («هر جلسه‌ی تازه را صورت‌جلسه کن», «هر شب کارهای امروز را بگو»). add asks the user with buttons by itself. list, stop and start work on the ones there are.",
+      description: "What you do by yourself from now on, for each new file or at a time of day («هر جلسه‌ی تازه را صورت‌جلسه کن», «هر شب کارهای امروز را بگو»). add, and start for a stopped one, ask the user with buttons by themselves.",
       parameters: {
         type: "object",
         properties: {
@@ -93,7 +97,11 @@ export class Standing {
   private async change(a: any): Promise<string> {
     if (a.action === "list") return JSON.stringify(this.list().map(({ id, when, task, state, why }) => ({ id, when, task, state, why })));
     if (this.running) throw new Error("not while a standing order runs");
-    if (a.action !== "add") return (await this.set(a.id, a.action === "start")) ? "changed" : "no order with this id; use list";
+    if (a.action === "stop") return (await this.set(a.id, false)) ? "stopped" : "no order with this id; use list";
+    if (a.action === "start") {
+      const off = this.orders.find((o) => o.id === a.id && o.state === "off");
+      return off ? this.propose({ on: off.on, task: off.task, place: off.place, replaces: off.id }) : "no stopped order with this id; use list";
+    }
     const task = a.task?.trim();
     if (!task || task.length > 1_000) throw new Error("give the task, at most 1000 characters");
     const at = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(a.at ?? "");
@@ -103,13 +111,14 @@ export class Standing {
       ? { type: "time", at: `${at![1]!.padStart(2, "0")}:${at![2]}`, ...(a.days?.length && { days: [...new Set<number>(a.days)] }) }
       : { type: "new_file", kind: a.kind in FILES ? a.kind : "any", ...(a.min_minutes && a.kind === "recording" && { min_minutes: a.min_minutes }) };
     const here = this.replyTo?.startsWith("app") ? "app" : "chat";
-    const order: Order = {
-      id: `s${this.orders.length + 1}`, at: new Date(this.now()).toISOString(), on, task, grant: this.bot.grant,
-      place: a.place === "bot" ? "chat" : a.place === "app" ? "app" : here, state: "asked", told: false, runs: [],
-    };
-    this.orders.push(order);
-    await this.save();
-    await this.bot.confirm(`${whenText(on)}، از این به بعد خودم این کار را بکنم؟\n«${task}»\n\nنتیجه ${order.place === "app" ? "در برنامه" : "در بات"} می‌آید. هر بار از سکه‌های همین حساب کم می‌شود؛ همه‌ی دستورها با هم حداکثر ${fa(DAILY)} بار در روز.`, order.id, this.replyTo);
+    return this.propose({ on, task, place: a.place === "bot" ? "chat" : a.place === "app" ? "app" : here });
+  }
+
+  /** Repeated cost, so only the user's own tap starts it. */
+  private async propose(o: Pick<Order, "on" | "task" | "place" | "replaces">): Promise<string> {
+    const order: Order = { ...o, id: `s${this.orders.length + 1}`, at: new Date(this.now()).toISOString(), grant: this.bot.grant, state: "asked", told: false, runs: [] };
+    await this.one(async () => { this.orders.push(order); await this.save(); });
+    await this.bot.confirm(`${whenText(order.on)}، از این به بعد خودم این کار را بکنم؟\n«${order.task}»\n\nنتیجه ${order.place === "app" ? "در برنامه" : "در بات"} می‌آید. هر بار از سکه‌های همین حساب کم می‌شود؛ همه‌ی دستورها با هم حداکثر ${fa(DAILY)} بار در روز.`, order.id, this.replyTo);
     return "waiting: the user was just asked with yes/no buttons; do not ask again and do not say it is on";
   }
 
@@ -120,7 +129,11 @@ export class Standing {
       if (!o || o.state !== "asked") return o?.said ?? "این درخواست قبلا جواب گرفته است.";
       const old = this.now() - Date.parse(o.at) > CONFIRM_MS;
       o.state = yes && !old ? "on" : "declined";
-      if (o.state === "on") o.since = new Date(this.now()).toISOString();
+      if (o.state === "on") {
+        o.since = new Date(this.now()).toISOString();
+        const before = this.orders.find((x) => x.id === o.replaces && x.state === "off");
+        if (before) before.state = "declined"; // its place is taken; the ids of the others stay
+      }
       o.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو." : yes ? `روشن شد: ${whenText(o.on)}.\n«${o.task}»` : "باشد، نکردم.";
       await this.save();
       return o.said;
@@ -159,32 +172,40 @@ export class Standing {
   due(): Promise<Due[]> {
     return this.one(async () => {
       const now = this.now(), today = tehran(now), out: Due[] = [];
+      const all = this.orders.flatMap((o) => o.runs);
+      for (const r of all) if (r.state === "running" && now - Date.parse(r.at) > LOST_MS) Object.assign(r, { state: "failed", again: false, reason: "interrupted" });
+      // One at a time: the user's own messages wait in the same line.
+      if (all.some((r) => r.state === "running" || (r.state === "given" && now - Date.parse(r.at) <= LOST_MS))) return out;
+      const timely = (o: Order) => o.on.type === "time" && (!o.on.days || o.on.days.includes(today.weekday));
+      // Many files must not take the place of the evening report.
+      const kept = this.orders.filter((o) => o.state === "on" && timely(o) && !o.runs.some((r) => this.ofToday(r))).length;
       let left = this.left;
       const give = (o: Order, r: Run) => {
-        if (!this.ofToday(r) && left-- <= 0) return; // one of an earlier day counts again, today
+        if (out.length || (!this.ofToday(r) && left-- <= 0)) return; // one of an earlier day counts again, today
         Object.assign(r, { state: "given", at: new Date(now).toISOString(), again: false });
         out.push({ run: r.id, order: o.id, grant: o.grant, place: o.place, task: o.task, title: r.title });
       };
-      for (const o of this.orders.filter((x) => x.state === "on")) {
+      const active = this.orders.filter((x) => x.state === "on");
+      for (const o of [...active.filter((x) => x.on.type === "time"), ...active.filter((x) => x.on.type !== "time")]) {
         for (const r of o.runs) {
           const age = now - Date.parse(r.at);
           if ((r.state === "given" && age > LOST_MS) || (r.state === "failed" && r.again && age > LOST_MS * r.tries)) give(o, r);
         }
         const fresh = (key: string, more: Partial<Run>) => {
           const id = createHash("sha256").update(`${this.file}|${o.id}|${key}`).digest("hex").slice(0, 32);
-          if (left <= 0 || o.runs.some((r) => r.id === id)) return;
+          if (out.length || left - (o.on.type === "time" ? 0 : kept) <= 0 || o.runs.some((r) => r.id === id)) return;
           const r: Run = { id, at: "", state: "given", tries: 0, ...more };
           o.runs.push(r);
           give(o, r);
         };
         if (o.on.type === "time") {
-          const since = tehran(Date.parse(o.since!)), { at, days } = o.on;
-          if ((!days || days.includes(today.weekday)) && today.time >= at && `${since.day} ${since.time}` < `${today.day} ${at}`) fresh(today.day, {});
+          const since = tehran(Date.parse(o.since!)), { at } = o.on;
+          if (timely(o) && today.time >= at && `${since.day} ${since.time}` < `${today.day} ${at}`) fresh(today.day, {});
           continue;
         }
         const { kind, min_minutes } = o.on;
         // A file whose text is not ready yet is looked at again next time. One recording in nine has no known length: the model looks.
-        for (const f of await this.filesSince(new Date(o.since!)))
+        for (const f of await this.filesSince(new Date(Math.max(Date.parse(o.since!), now - FILE_MS))))
           if (f.state === "text_ready" && (kind === "any" || f.kind === kind) && (f.minutes ?? Infinity) >= (min_minutes ?? 0)) fresh(f.id, { file: f.id, title: f.title, ...(min_minutes && f.minutes === undefined && { unsure: true }) });
       }
       if (out.length) await this.save();
@@ -193,7 +214,7 @@ export class Standing {
   }
 
   /** The words of a run for the model; null when it is already done or was switched off meanwhile. */
-  begin(run: string): Promise<string | null> {
+  begin(run: string): Promise<{ text: string; file?: string } | null> {
     return this.one(async () => {
       const { o, r } = this.find(run);
       // A failed one may be asked again by the user, also while the order is off.
@@ -201,8 +222,9 @@ export class Standing {
       Object.assign(r, { state: "running", tries: r.tries + 1, reason: undefined });
       await this.save();
       const least = r.unsure && o.on.type === "new_file" ? ` Its length is not known and the order is for ${o.on.min_minutes} minutes or more: a text shorter than about ${o.on.min_minutes! * 500} characters is too short.` : "";
-      const file = r.file && `\n[The new file: ${r.file} "${(r.title ?? "").replace(/\s+/g, " ").slice(0, 80)}".${least} If it is clearly not a file this order means, do nothing and answer only NOTHING.]`;
-      return `[Standing order ${o.id}. The user is not here now: do the whole work, ask nothing, and end with one or two sentences on what you did.]\n${o.task}${file ?? ""}`;
+      const file = r.file && `\n[The new file: ${r.file} "${(r.title ?? "").replace(/[\s"[\]]+/g, " ").slice(0, 80)}".${least} If it is clearly not a file this order means, do nothing and answer only NOTHING.]`;
+      const text = `[Standing order ${o.id}. The user is not here now: do the whole work, ask nothing, and end with one or two sentences on what you did.]\n${o.task}${file ?? ""}`;
+      return { text, file: r.file };
     });
   }
 
@@ -219,6 +241,15 @@ export class Standing {
       if (broke) Object.assign(o, { state: "off", why: "no_credit" }); // one notice, not one for every new file
       await this.save();
       return r.again;
+    });
+  }
+  /** What an order asked for could not be paid: the notice was given, so there must not be one for every new file. */
+  broke(run: string): Promise<void> {
+    return this.one(async () => {
+      const { o } = this.find(run);
+      if (o?.state !== "on") return;
+      Object.assign(o, { state: "off", why: "no_credit" });
+      await this.save();
     });
   }
   private find(run: string) {

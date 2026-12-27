@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.1";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -73,22 +73,25 @@ export class Chat {
     const { outputs, standing } = this.hands;
     const started = Date.now();
     const order = m.run ? await standing.begin(m.run) : null;
-    if (m.run && !order) return { text: "", status: "ok", acted: false, tools: [], skipped: true }; // done before, or switched off
-    const text = order ?? m.text;
-    const trace = m.trace || crypto.randomUUID();
+    if (m.run && !order) return { text: "", status: "ok", acted: false, tools: [] }; // done before, or switched off
+    const text = order?.text ?? m.text;
+    const trace = m.run ?? (m.trace || crypto.randomUUID()); // one id from the order to its outputs
     const saved = await this.store.load();
     await this.store.append("user", text);
     const head: any[] = saved.summary ? [{ role: "user", content: `[Summary of the earlier chat]\n${saved.summary}`, timestamp: 0 }] : [];
     const app = isApp(m.message_id);
     if (app) this.hands.lib.refresh(); // what was just recorded in the app is what the user asks about
-    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app };
+    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app, run: m.run };
     this.shelf.replyTo = standing.replyTo = m.message_id;
-    standing.running = !!order;
+    standing.running = order;
+    this.shelf.only = order ? (order.file ?? "") : undefined;
     const agent = makeAgent(this.models, this.hands, [...head, ...saved.messages], this.actor, m.notes, this.key);
     const news = outputs.news(), changed = this.shelf.news(), orders = standing.news();
+    let touched = false; // also when the time ran out in the middle of a tool, which then has no result
     const steps: Step[] = [], open = new Map<string, Step>();
     this.now = { ref: m.message_id, steps };
     agent.subscribe(async (e: any) => {
+      if (e.type === "tool_execution_start" && !READ_ONLY.has(e.toolName)) touched = true;
       if (e.type === "tool_execution_start" && steps.length < MAX_STEPS_SHOWN) {
         const s: Step = { tool: e.toolName, about: "", state: "running" };
         steps.push(s);
@@ -104,7 +107,8 @@ export class Chat {
     try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     this.now = null;
-    standing.running = false;
+    standing.running = null;
+    this.shelf.only = undefined;
     const fresh: any[] = agent.state.messages.slice(before);
     const said = app ? lastText(fresh) : withoutLinks(lastText(fresh));
     const skipped = !!order && /^\W*NOTHING\W*$/.test(said);
@@ -114,7 +118,7 @@ export class Chat {
     failure ??= agent.state.errorMessage ?? (said || shown ? undefined : "empty_reply");
     const tools: string[] = fresh.filter((m) => m.role === "toolResult").map((m) => `${m.toolName}:${m.isError ? "error" : "ok"}`);
     // Also after an error: a tool that failed half-way may have sent or started something.
-    const acted = fresh.some((m) => m.role === "toolResult" && !READ_ONLY.has(m.toolName));
+    const acted = touched || fresh.some((m) => m.role === "toolResult" && !READ_ONLY.has(m.toolName));
     const reason = failure && reasonCode(failure);
     const replies = fresh.filter((m) => m.role === "assistant");
     const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);

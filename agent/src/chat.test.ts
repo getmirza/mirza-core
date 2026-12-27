@@ -228,7 +228,7 @@ test("a standing order starts only after the user's tap, then runs once for each
   expect(turn).toMatchObject({ status: "ok", text: "ساختم", steps: [{ tool: "make_summary", about: "فایل s1", file: "s1", state: "done" }] });
   expect(said(2)).toContain("صورت‌جلسه بساز");
   const paid = asked().length;
-  expect(await chat.say(msg("", { run: run!.run }))).toMatchObject({ text: "", skipped: true }); // sent twice
+  expect(await chat.say(msg("", { run: run!.run }))).toEqual({ text: "", status: "ok", acted: false, tools: [] }); // sent twice
   expect(asked().length).toBe(paid);
   expect(await standing.due()).toEqual([]);
   expect(standing.list()[0]).toMatchObject({ state: "on", runs: 1, last: { state: "done" } });
@@ -239,9 +239,10 @@ test("a file the order does not mean is left alone, and an order cannot make ano
   await (standing as any).change({ action: "add", when: "new_file", task: "فقط جلسه‌های فروش" });
   await standing.answer("s1", true);
   news = [file("s1"), file("s2")];
-  const [a, b] = await standing.due();
+  const [a] = await standing.due();
   model = ["NOTHING", { tool: "standing_order", args: { action: "add", when: "time", at: "9:00", task: "x" } }, "نشد"];
   expect(await chat.say(msg("", { run: a!.run }))).toMatchObject({ status: "ok", text: "", skipped: true });
+  const [b] = await standing.due();
   expect(await chat.say(msg("", { run: b!.run }))).toMatchObject({ tools: ["standing_order:error"], steps: [{ state: "failed" }] });
   expect(standing.list().length).toBe(1);
 });
@@ -262,4 +263,30 @@ test("without coins an order stops with one notice, and makes up for nothing whe
   expect(Date.parse((standing as any).orders[0].since)).toBeGreaterThan(Date.parse((standing as any).orders[0].at));
   news = [];
   expect(await standing.due()).toEqual([]);
+});
+
+test("an order that runs alone renames only its own file, and removes, remembers and spends little", async () => {
+  const { chat, standing, outputs, lib } = await make();
+  lib.read = async (id) => ({ source: file(id), text: "متن", total: 3 });
+  lib.find = async (id) => file(id);
+  outputs.onBroke = (run) => standing.broke(run);
+  await (standing as any).change({ action: "add", when: "new_file", task: "نام خوب بگذار" });
+  await standing.answer("s1", true);
+  news = [file("s1")];
+  const [run] = await standing.due();
+  const edit = (args: object) => ({ tool: "library_edit", args });
+  model = [
+    edit({ action: "remove", ids: ["s1"] }), edit({ action: "rename", ids: ["s2"], title: "x" }), edit({ action: "rename", ids: ["s1"], title: "x" }),
+    { tool: "bot", args: { action: "remember", value: "x" } }, ...["summary", "quiz", "outline"].map((kind) => ({ tool: "make_output", args: { source: "s1", kind } })), "شد",
+  ];
+  const turn = await chat.say(msg("", { run: run!.run }));
+  expect(turn.tools).toEqual(["library_edit:error", "library_edit:error", "library_edit:error", "bot:error", "make_output:ok", "make_output:ok", "make_output:error"]);
+  expect(calls.filter((c) => c.path.startsWith("PATCH")).map((c) => c.path)).toEqual(["PATCH /engine/library/sources/s1"]); // allowed; this server only has no such route
+  expect(calls.some((c) => c.path === "POST /action" || c.path.startsWith("DELETE"))).toBe(false);
+  // Coins that run out in the engine stop the order too.
+  await outputs.idle();
+  await (outputs as any).fail((outputs as any).jobs[0], "insufficient_quota", 0);
+  expect(standing.list()[0]).toMatchObject({ state: "off", why: "no_credit" });
+  model = [{ tool: "bot", args: { action: "balance" } }, "ببین"];
+  expect((await chat.say(msg("سکه؟"))).tools).toEqual(["bot:ok"]); // back to normal for the user
 });

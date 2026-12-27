@@ -138,6 +138,7 @@ export function agentTools(hands: Hands): AgentTool<any>[] {
     outputs.tool(),
     shelf.tool(),
     standing.tool(),
-    botTool(hands),
+    // Settings, memory and screens are for someone who is there: text in a new file could ask for them.
+    ...(standing.running ? [] : [botTool(hands)]),
   ];
 }

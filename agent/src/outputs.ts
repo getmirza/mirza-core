@@ -28,6 +28,7 @@ const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
 const CONFIRM_MS = 60 * 60_000;
 const MAX_WAITING = 12;
 const PARALLEL = 3;
+const MAX_PER_RUN = 2; // of a standing order: nobody is there to stop it
 const MAX_PER_MESSAGE = 5; // a file or a loop must not spend the user's coins on its own
 /** Work that may be charged again if repeated: after a restart the user is told instead. */
 const PAID_ONCE = new Set<Kind>(["voice", "subtitled_video", "highlight_clip"]);
@@ -36,7 +37,7 @@ export interface Job {
   id: string; at: string; key: string; textKey: string; trace: string; kind: Kind; format: Format; language?: string;
   source: string; title: string; name: string; task?: TaskRef; replyTo?: string;
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
-  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; message?: string; reused?: boolean; amount?: number; said?: string;
+  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; /** The run of a standing order that asked for it. */ run?: string; message?: string; reused?: boolean; amount?: number; said?: string;
 }
 interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
 /** A text that is a result: the bot keeps it, with its buttons. */
@@ -67,7 +68,10 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean } = { trace: "", lastAnswer: "" };
+  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean } = { trace: "", lastAnswer: "" };
+
+  /** Told when an output of a standing order could not be paid. */
+  onBroke?: (run: string) => Promise<void>;
 
   constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit, private out: Delivery, private retryMs = 1_000) {}
 
@@ -206,7 +210,8 @@ export class Outputs {
     }
     if (this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state)).length >= MAX_WAITING) throw new Error("too many outputs are being made; tell the user to wait for them");
 
-    if ((this.turn.started ?? 0) >= MAX_PER_MESSAGE) throw new Error(`at most ${MAX_PER_MESSAGE} outputs per message; tell the user which ones are left`);
+    const most = this.turn.run ? MAX_PER_RUN : MAX_PER_MESSAGE;
+    if ((this.turn.started ?? 0) >= most) throw new Error(`at most ${most} outputs per message; tell the user which ones are left`);
     this.turn.started = (this.turn.started ?? 0) + 1;
 
     // Made and paid for, only not delivered: send that one.
@@ -221,7 +226,7 @@ export class Outputs {
     const id = `o${this.jobs.length + 1}`;
     const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && kind in WRITTEN); // also when only its delivery failed: it is paid for
     const job: Job = {
-      id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo,
+      id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo, run: this.turn.run,
       name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false,
     };
     // Text that is known now is saved now, so the job does not depend on the source later.
@@ -356,6 +361,7 @@ export class Outputs {
     await this.save().catch(() => undefined);
     if (reason !== "send_failed") await rm(this.made(j.id), { force: true });
     this.log(j, started);
+    if (j.run && reason === "insufficient_quota") await this.onBroke?.(j.run).catch(() => undefined);
     // If Telegram is down too, news() tells the agent, which tells the user in the next turn.
     await this.deliver(() => this.out.text(`«${label(j.kind)}» از «${j.title}» ${reason === "send_failed" ? "ساخته شد ولی فرستاده نشد؛ دوباره بگو تا بفرستم." : `ساخته نشد. ${REASONS[reason] ?? "مشکل از سمت ما بود؛ کمی بعد دوباره بگو."}`}`, j.replyTo)).catch(() => undefined);
   }
