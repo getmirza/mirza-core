@@ -39,7 +39,7 @@ async function open(who: Who, grant: string): Promise<Person> {
 }
 
 /** The grant is kept, so a job cut by a restart can still be finished and delivered. */
-async function person(who: Who, grant?: string): Promise<Person> {
+async function person(who: Who, grant?: string, turning = false): Promise<Person> {
   const actor = actorOf(who), file = `${dir}/${actor}.user.json`;
   if (grant) await writeWhole(file, { user_id: who.user_id, platform: who.platform, chat_id: who.chat_id, grant });
   else grant = (await Bun.file(file).json()).grant as string;
@@ -50,7 +50,8 @@ async function person(who: Who, grant?: string): Promise<Person> {
     p.catch(() => people.delete(actor));
   }
   const got = await p;
-  got.bot.grant = grant;
+  // Only a message's grant can open bot screens; a tap in the middle of its turn must not replace it.
+  if (!got.turns || turning) got.bot.grant = grant;
   got.used = Date.now();
   return got;
 }
@@ -58,7 +59,7 @@ async function person(who: Who, grant?: string): Promise<Person> {
 const log = (event: string, more: object) => console.log(JSON.stringify({ at: new Date().toISOString(), event, version: VERSION, ...more }));
 
 async function turn(b: Who & Message & { grant: string }, trace?: string): Promise<object> {
-  const p = await person(b, b.grant);
+  const p = await person(b, b.grant, true);
   p.turns++;
   try { return await p.chat.say({ ...b, trace }); } finally { p.turns--; p.used = Date.now(); }
 }

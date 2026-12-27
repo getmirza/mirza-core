@@ -68,7 +68,7 @@ export class Chat {
     const fresh: any[] = agent.state.messages.slice(before);
     const reply = lastText(fresh);
     // No words after a screen or a button is fine: the user already has the answer.
-    const shown = fresh.some((m) => m.role === "toolResult" && !m.isError && !READ_ONLY.has(m.toolName));
+    const shown = fresh.some((m) => m.role === "toolResult" && !m.isError && /^(shown to|changed, and|waiting)|"status":"waiting/.test(m.content?.[0]?.text ?? ""));
     failure ??= agent.state.errorMessage ?? (reply || shown ? undefined : "empty_reply");
     const tools: string[] = fresh.filter((m) => m.role === "toolResult").map((m) => `${m.toolName}:${m.isError ? "error" : "ok"}`);
     // Also after an error: a tool that failed half-way may have sent or started something.
@@ -106,13 +106,14 @@ export class Chat {
       .map((m) => `${m.role}: ${typeof m.content === "string" ? m.content : lastText([m]) || m.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("")}`)
       .join("\n");
     const model = this.models.getModel("gateway", this.hands.model)!;
+    const log = (status: string, usd = 0) => console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.compact", actor: this.actor, version: VERSION, status, dropped: cut, usd }));
     const res = await this.models.completeSimple(model, {
       systemPrompt: "Update the running summary of a chat between a user and the assistant Mirza. Keep: facts and preferences the user stated, decisions, open requests, and names and ids of files discussed. Drop small talk. At most 250 words, in the chat's language. Answer with the summary only.",
       messages: [{ role: "user", content: `Summary so far:\n${summary || "(none)"}\n\nNew messages:\n${old}`, timestamp: Date.now() }],
-    }, { reasoning: "low", apiKey: this.key(), signal: AbortSignal.timeout(COMPACT_TIMEOUT_MS) });
+    }, { reasoning: "low", apiKey: this.key(), signal: AbortSignal.timeout(COMPACT_TIMEOUT_MS) }).catch((e) => { log("failed"); throw e; });
     const next = lastText([res as any]);
     const ok = res.stopReason === "stop" && next.length > 0;
-    console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.compact", actor: this.actor, version: VERSION, status: ok ? "ok" : "failed", dropped: cut, usd: res.usage.cost.total }));
+    log(ok ? "ok" : "failed", res.usage.cost.total);
     if (ok) await this.store.save({ ...saved, summary: next, messages: messages.slice(cut) });
   }
 }
