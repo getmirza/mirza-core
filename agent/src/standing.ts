@@ -17,12 +17,13 @@ const CONFIRM_MS = HOUR_MS;
 const LOST_MS = 10 * 60_000; // given to the bot but never started, or never ended: something was restarted in between
 const FILE_MS = 48 * HOUR_MS; // after many files at once the rest is not made up for all week
 const TRIES = 3;
+export const OFF = "switched_off";
 const FILES: Record<string, string> = { any: "پرونده‌ی", recording: "ضبط", document: "سند", link: "لینک" };
 const DAYS = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"]; // 0 = Sunday
 const fa = (n: number) => n.toLocaleString("fa-IR");
 
 export type Trigger = { type: "new_file"; kind: string; min_minutes?: number } | { type: "time"; at: string; days?: number[] };
-interface Run { id: string; at: string; file?: string; title?: string; state: "given" | "running" | "done" | "skipped" | "failed"; tries: number; again?: boolean; reason?: string; /** The order names a length and this file's is not known. */ unsure?: boolean }
+interface Run { id: string; at: string; file?: string; title?: string; state: "given" | "running" | "done" | "skipped" | "failed"; tries: number; /** Times given out since it last began. */ given?: number; again?: boolean; reason?: string; /** The order names a length and this file's is not known. */ unsure?: boolean }
 export interface Order {
   id: string; at: string; on: Trigger; task: string; place: "app" | "chat";
   /** Signed by the bot, from the message that made the order: names who pays. Only the bot can renew it. */
@@ -131,8 +132,9 @@ export class Standing {
       o.state = yes && !old ? "on" : "declined";
       if (o.state === "on") {
         o.since = new Date(this.now()).toISOString();
-        const before = this.orders.find((x) => x.id === o.replaces && x.state === "off");
-        if (before) before.state = "declined"; // its place is taken; the ids of the others stay
+        // Its place is taken, also when the switch turned it on in between; the ids of the others stay.
+        const before = this.orders.find((x) => x.id === o.replaces && (x.state === "on" || x.state === "off"));
+        if (before) this.close(before, "declined");
       }
       o.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو." : yes ? `روشن شد: ${whenText(o.on)}.\n«${o.task}»` : "باشد، نکردم.";
       await this.save();
@@ -151,10 +153,15 @@ export class Standing {
         o.since = new Date(this.now()).toISOString();
         delete o.why;
       }
-      o.state = on ? "on" : "off";
+      if (on) o.state = "on"; else this.close(o, "off");
       await this.save();
       return true;
     });
+  }
+  /** Runs that wait in line end with their order; one that already works is let finish. */
+  private close(o: Order, state: "off" | "declined"): void {
+    o.state = state;
+    for (const r of o.runs) if (r.state === "given") Object.assign(r, { state: "skipped", reason: OFF });
   }
 
   list() {
@@ -173,7 +180,14 @@ export class Standing {
     return this.one(async () => {
       const now = this.now(), today = tehran(now), out: Due[] = [];
       const all = this.orders.flatMap((o) => o.runs);
-      for (const r of all) if (r.state === "running" && now - Date.parse(r.at) > LOST_MS) Object.assign(r, { state: "failed", again: false, reason: "interrupted" });
+      let ended = false;
+      for (const r of all) {
+        if (now - Date.parse(r.at) <= LOST_MS || !(r.state === "running" || (r.state === "given" && (r.given ?? 0) >= TRIES))) continue;
+        // One that the bot never starts must not hold up the others for good.
+        Object.assign(r, { state: "failed", again: false, reason: r.state === "running" ? "interrupted" : "not_started" });
+        ended = true;
+      }
+      if (ended) await this.save();
       // One at a time: the user's own messages wait in the same line.
       if (all.some((r) => r.state === "running" || (r.state === "given" && now - Date.parse(r.at) <= LOST_MS))) return out;
       const timely = (o: Order) => o.on.type === "time" && (!o.on.days || o.on.days.includes(today.weekday));
@@ -182,7 +196,7 @@ export class Standing {
       let left = this.left;
       const give = (o: Order, r: Run) => {
         if (out.length || (!this.ofToday(r) && left-- <= 0)) return; // one of an earlier day counts again, today
-        Object.assign(r, { state: "given", at: new Date(now).toISOString(), again: false });
+        Object.assign(r, { state: "given", at: new Date(now).toISOString(), again: false, given: (r.given ?? 0) + 1 });
         out.push({ run: r.id, order: o.id, grant: o.grant, place: o.place, task: o.task, title: r.title });
       };
       const active = this.orders.filter((x) => x.state === "on");
@@ -213,13 +227,14 @@ export class Standing {
     });
   }
 
-  /** The words of a run for the model; null when it is already done or was switched off meanwhile. */
-  begin(run: string): Promise<{ text: string; file?: string } | null> {
+  /** The words of a run for the model; without them, why there is nothing to do: switched off meanwhile, or done before. */
+  begin(run: string): Promise<{ text: string; file?: string } | { text: null; reason?: string }> {
     return this.one(async () => {
       const { o, r } = this.find(run);
       // A failed one may be asked again by the user, also while the order is off.
-      if (!o || !r || !(r.state === "failed" || (r.state === "given" && o.state === "on"))) return null;
-      Object.assign(r, { state: "running", tries: r.tries + 1, reason: undefined });
+      if (!o || !r || !(r.state === "failed" || (r.state === "given" && o.state === "on"))) return { text: null, reason: r?.reason === OFF ? OFF : undefined };
+      // From now, not from when it was given out: it may have waited behind the user's own messages.
+      Object.assign(r, { state: "running", at: new Date(this.now()).toISOString(), tries: r.tries + 1, given: 0, reason: undefined });
       await this.save();
       const least = r.unsure && o.on.type === "new_file" ? ` Its length is not known and the order is for ${o.on.min_minutes} minutes or more: a text shorter than about ${o.on.min_minutes! * 500} characters is too short.` : "";
       const file = r.file && `\n[The new file: ${r.file} "${(r.title ?? "").replace(/[\s"[\]]+/g, " ").slice(0, 80)}".${least} If it is clearly not a file this order means, do nothing and answer only NOTHING.]`;

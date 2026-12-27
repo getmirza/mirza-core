@@ -112,6 +112,33 @@ test("only the user's tap starts a stopped order again, and it takes the old one
   expect(s.list().map((o) => [o.id, o.state])).toEqual([["s1", "off"]]);
   await s.answer("s2", true);
   expect(s.list().map((o) => [o.id, o.state])).toEqual([["s2", "on"]]);
+  await s.set("s2", false);
+  await (s as any).change({ action: "start", id: "s2" });
+  await s.set("s2", true); // the switch was faster than the answer: still one order, not two
+  await s.answer("s3", true);
+  expect(s.list().map((o) => [o.id, o.state])).toEqual([["s3", "on"]]);
+});
+
+test("a run that waited long behind the user's messages is not called interrupted while it works", async () => {
+  const s = await make();
+  await add(s, { when: "new_file" });
+  files = [file("a")];
+  const [a] = await s.due();
+  now += 9 * 60_000;
+  await s.begin(a!.run);
+  now += 5 * 60_000;
+  expect(await s.due()).toEqual([]);
+  expect(s.list()[0]!.last!.state).toBe("running");
+});
+
+test("a run that is never started is let go after three times, and the next one gets its turn", async () => {
+  const s = await make();
+  await add(s, { when: "new_file" });
+  files = [file("a"), file("b")];
+  const given = [];
+  for (let i = 0; i < 4; i++) { given.push((await s.due())[0]!.title); now += 11 * 60_000; }
+  expect(given).toEqual(["a", "a", "a", "b"]);
+  expect((s as any).orders[0].runs[0]).toMatchObject({ state: "failed", reason: "not_started" });
 });
 
 test("a title cannot close its quotes", async () => {
@@ -128,11 +155,12 @@ test("switched off means off, also for a run given out before; files of the paus
   files = [file("a")];
   const [a] = await s.due();
   await s.set("s1", false);
-  expect(await s.begin(a!.run)).toBeNull();
+  expect(await s.begin(a!.run)).toEqual({ text: null, reason: "switched_off" });
+  expect(s.list()[0]!.last).toMatchObject({ state: "skipped", reason: "switched_off" });
   now += HOUR;
   expect(await s.due()).toEqual([]);
   await s.set("s1", true);
-  await s.due();
+  expect(await s.due()).toEqual([]); // the closed run is not given out every ten minutes
   expect(since!.getTime()).toBe(now);
   expect(await s.set("s9", true)).toBe(false);
 });

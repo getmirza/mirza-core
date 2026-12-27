@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.5.1";
+export const VERSION = "0.5.2";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -73,7 +73,7 @@ export class Chat {
     const { outputs, standing } = this.hands;
     const started = Date.now();
     const order = m.run ? await standing.begin(m.run) : null;
-    if (m.run && !order) return { text: "", status: "ok", acted: false, tools: [] }; // done before, or switched off
+    if (order?.text === null) return { text: "", status: "ok", acted: false, tools: [], reason: order.reason }; // done before, or switched off
     const text = order?.text ?? m.text;
     const trace = m.run ?? (m.trace || crypto.randomUUID()); // one id from the order to its outputs
     const saved = await this.store.load();
