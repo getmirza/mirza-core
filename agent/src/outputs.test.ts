@@ -8,7 +8,7 @@ import { momentTimes, speechParts, Toolkit } from "./toolkit.ts";
 
 /** A stand-in for ai-toolkit, media and storage, on real HTTP. */
 let calls: { path: string; key: string | null; body: any }[] = [];
-let quota = false, polls = 0, convertStatus = 200, down = 0;
+let quota = false, sendDown = 0, clipStatus = 200, ttsFail = "", ttsN = 0, polls = 0, convertStatus = 200, down = 0;
 const storage = Bun.serve({ port: 0, fetch: (r) => { calls.push({ path: "STORAGE", key: r.headers.get("x-api-key"), body: null }); return new Response("%PDF-fake"); } });
 const server = Bun.serve({
   port: 0,
@@ -25,6 +25,11 @@ const server = Bun.serve({
     if (u.pathname === "/convert") return Response.json(convertStatus === 200 ? { storage_uri: "media:m1" } : { error_code: "boom" }, { status: convertStatus });
     if (u.pathname === "/f/m1") return Response.redirect(storage.url.href, 307);
     if (u.pathname === "/subtitle-exports") return Response.json({ content: "1\n00:00", usage_amount: 0 });
+    if (u.pathname === "/text-to-speech") return Response.json({ uid: body.text.includes(ttsFail || "\0") ? "bad" : `v${++ttsN}` });
+    if (u.pathname === "/text-to-speech/bad/result") return Response.json({ status: "error" });
+    if (u.pathname.endsWith("/result")) return Response.json({ status: "completed", audio_base64: btoa("mp3;") });
+    if (u.pathname.startsWith("/text-to-speech/")) return Response.json({ usage_amount: 1 });
+    if (u.pathname === "/highlight-clips" && clipStatus !== 200) return Response.json({ error_code: "rate_limited" }, { status: clipStatus });
     if (u.pathname === "/highlight-clips") return Response.json({ url: storage.url.href, usage_amount: 5 });
     return Response.json({ error_code: "nope" }, { status: 404 });
   },
@@ -41,13 +46,13 @@ const lib: Library = {
 };
 let sent: string[] = [], dir = "";
 const out = {
-  text: async (t: string) => { sent.push(`text:${t}`); },
+  text: async (t: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); },
   file: async (b: Uint8Array, name: string, kind: string) => { sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); },
   confirm: async (_q: string, id: string) => { sent.push(`confirm:${id}`); },
 };
-const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, base, "user-key"), out); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: 7 }; return o; };
+const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, base, "user-key"), out, 1); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: 7 }; return o; };
 const count = (p: string) => calls.filter((c) => c.path === p).length;
-beforeEach(async () => { calls = []; sent = []; quota = false; polls = 0; convertStatus = 200; down = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
+beforeEach(async () => { calls = []; sent = []; quota = false; sendDown = 0; clipStatus = 200; ttsFail = ""; ttsN = 0; polls = 0; convertStatus = 200; down = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
 
 test("a written output is made once, delivered, then reused for another format without a new charge", async () => {
   const o = await make();
@@ -60,8 +65,9 @@ test("a written output is made once, delivered, then reused for another format w
   expect(sent[1]).toBe("document:خلاصه - فایل s1.pdf:%PDF-fake");
   expect(count("POST /promptic")).toBe(1);
   expect(calls.find((c) => c.path === "POST /promptic")!.body.meta_data.timed_source_uid).toBe("job1");
-  expect(o.news()).toContain("o1 summary");
-  expect(o.news()).toBe("");
+  expect(o.news().text).toContain("o1 summary");
+  await o.told(["o1", "o2"]);
+  expect(o.news().text).toBe("");
   expect((await o.read("o1"))!.text).toContain("نکته");
   await o.request({ source: "s1", kind: "summary", again: true });
   await o.idle();
@@ -110,7 +116,7 @@ test("heavy work waits for the button; no means nothing is made", async () => {
   await o.answer("o2", false);
   await o.idle();
   expect(count("POST /subtitle-videos")).toBe(0);
-  expect(o.news()).toContain("declined");
+  expect(o.news().text).toContain("declined");
 }, 20_000);
 
 test("failures reach the user with the reason", async () => {
@@ -123,7 +129,7 @@ test("failures reach the user with the reason", async () => {
   await o.request({ source: "s1", kind: "as_is", format: "pdf" });
   await o.idle();
   expect(sent[1]).toContain("ساخته نشد");
-  expect(o.news()).toContain("insufficient_quota");
+  expect(o.news().text).toContain("insufficient_quota");
 }, 20_000);
 
 test("a short engine outage does not lose the job", async () => {
@@ -145,6 +151,69 @@ test("after a restart a submitted job is finished, not paid twice; an unsure pai
   expect(sent.some((s) => s.startsWith("document:"))).toBe(true);
   expect(sent).toHaveLength(4);
 }, 20_000);
+
+test("a paid text whose delivery failed is sent again without a new charge, and the failure is not forgotten", async () => {
+  sendDown = 6; // three tries of the result, three of the failure message
+  const o = await make();
+  await o.request({ source: "s1", kind: "summary" });
+  await o.idle();
+  expect(sent).toEqual([]);
+  expect(o.news().text).toContain("send_failed");
+  expect(o.news().text).toContain("send_failed"); // still there if the turn failed
+  sendDown = 0;
+  await o.request({ source: "s1", kind: "summary" });
+  await o.idle();
+  expect(sent[0]).toContain("نکته");
+  expect(count("POST /promptic")).toBe(1);
+}, 20_000);
+
+test("outputs asked for at the same moment stay apart, and twins are made once", async () => {
+  const o = await make();
+  const r: any[] = await Promise.all([o.request({ text: "الف", kind: "as_is" }), o.request({ text: "ب", kind: "as_is" }), o.request({ source: "s1", kind: "summary" }), o.request({ source: "s1", kind: "summary" })]);
+  await o.idle();
+  expect(r.map((x) => x.id)).toEqual(["o1", "o2", "o3", "o3"]);
+  expect(sent.filter((s) => s.endsWith("\nالف") || s.endsWith("\nب"))).toHaveLength(2);
+  expect(count("POST /promptic")).toBe(1);
+}, 20_000);
+
+test("a failed clip keeps its paid highlights", async () => {
+  clipStatus = 429;
+  const o = await make();
+  await o.request({ source: "s1", kind: "highlight_clip" });
+  await o.answer("o1", true);
+  await o.idle();
+  expect(sent.at(-1)).toContain("این ساعت");
+  clipStatus = 200;
+  await o.request({ source: "s1", kind: "highlight_clip" });
+  await o.answer("o2", true);
+  await o.idle();
+  expect(sent.at(-1)).toStartWith("video:");
+  expect(count("POST /promptic")).toBe(1);
+}, 20_000);
+
+test("asking again for a voice pays only for the missing parts", async () => {
+  const text = `${"الف ".repeat(350)}\n${"ب ".repeat(700)}خراب`;
+  ttsFail = "خراب";
+  const o = await make();
+  await o.request({ text, kind: "voice" });
+  await o.idle();
+  expect(sent.at(-1)).toContain("ساخته نشد");
+  const before = count("POST /text-to-speech");
+  ttsFail = "";
+  await o.request({ text, kind: "voice" });
+  await o.idle();
+  expect(sent.at(-1)).toContain("mp3;mp3;");
+  expect(count("POST /text-to-speech") - before).toBe(1);
+}, 20_000);
+
+test("a finished file caught by a restart is sent, not made again", async () => {
+  await Bun.write(`${dir}/u.out/o1.bin`, "VIDEO");
+  await Bun.write(`${dir}/u.jobs.json`, JSON.stringify([{ id: "o1", at: new Date().toISOString(), key: "k", textKey: "k", trace: "t", kind: "subtitled_video", format: "markdown", source: "s1", title: "ف", name: "ف", told: false, state: "sending" }]));
+  const o = await make();
+  await o.idle();
+  expect(sent).toEqual(["video:ف.mp4:VIDEO"]);
+  expect(calls).toEqual([]);
+});
 
 test("long text is split without losing words, and markup is escaped", () => {
   const text = `${"کلمه ".repeat(900)}\nدوم`;

@@ -3,7 +3,7 @@
  * stays short in every request. The tool checks and queues; the work runs in
  * the background, is kept on disk, and is sent to the chat when ready.
  */
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Library, Source } from "./library.ts";
 import { EngineError, type EngineFile, type TaskRef, type Toolkit } from "./toolkit.ts";
@@ -35,6 +35,7 @@ export interface Job {
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
   engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; reused?: boolean; amount?: number;
 }
+interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
 export interface Delivery {
   text(markdown: string, replyTo?: number): Promise<void>;
   file(bytes: Uint8Array, name: string, kind: "document" | "audio" | "video", caption: string, replyTo?: number): Promise<void>;
@@ -45,6 +46,7 @@ const REASONS: Record<string, string> = {
   insufficient_quota: "سکه‌ی حسابت برای این کار کافی نیست.", rate_limited: "درخواست‌ها در این ساعت زیاد شده. کمی بعد دوباره بگو.",
   no_timestamps: "این فایل زمان‌بندی ندارد و زیرنویسش ساخته نمی‌شود.", not_video: "این فایل تصویر ندارد.", no_moments: "لحظه‌ی مهم زمان‌داری در این فایل پیدا نشد.",
   too_large: "فایل برای فرستادن در تلگرام خیلی بزرگ است.", source_too_large: "فایل اصلی برای این کار خیلی بزرگ است.", source_too_long: "فایل اصلی برای این کار خیلی طولانی است.",
+  too_long: "فایل اصلی برای این کار خیلی طولانی است.", unsupported_language: "این زبان پشتیبانی نمی‌شود.", not_completed: "متن این فایل هنوز آماده نیست. کمی بعد دوباره بگو.", unsupported_source: "این کار برای این نوع فایل ممکن نیست.",
   not_allowed: "این امکان برای حساب تو باز نیست.", interrupted: "کار وسط راه قطع شد. اگر هنوز می‌خواهی، دوباره بگو.", timeout: "ساختنش بیش از حد طول کشید.",
 };
 export const label = (k: Kind): string => (k in WRITTEN ? WRITTEN[k as keyof typeof WRITTEN][1] : k === "as_is" ? "متن" : MEDIA[k as keyof typeof MEDIA]);
@@ -54,12 +56,14 @@ export class Outputs {
   private running = 0;
   private waiting: Job[] = [];
   private saving: Promise<unknown> = Promise.resolve();
+  private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
   turn: { trace: string; replyTo?: number; lastAnswer: string } = { trace: "", lastAnswer: "" };
 
-  constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit | null, private out: Delivery) {}
+  constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit | null, private out: Delivery, private retryMs = 1_000) {}
 
   private get file() { return `${this.dir}/${this.actor}.jobs.json`; }
+  private made(id: string) { return `${this.dir}/${this.actor}.out/${id}.bin`; }
   private textFile(id: string) { return `${this.dir}/${this.actor}.out/${id}.md`; }
 
   /** Load the jobs and finish what a restart cut off. */
@@ -67,7 +71,8 @@ export class Outputs {
     await mkdir(`${this.dir}/${this.actor}.out`, { recursive: true });
     if (await Bun.file(this.file).exists()) this.jobs = await Bun.file(this.file).json();
     for (const j of this.jobs.filter((x) => ["queued", "working", "sending"].includes(x.state))) {
-      const unsure = j.state !== "queued" && (PAID_ONCE.has(j.kind) || (j.submitted && !j.engineTask && !j.hasText));
+      const kept = j.state === "sending" && (await Bun.file(this.made(j.id)).exists());
+      const unsure = j.state !== "queued" && !kept && (PAID_ONCE.has(j.kind) || (j.submitted && !j.engineTask && !j.hasText));
       if (unsure) void this.fail(j, "interrupted", Date.now());
       else this.enqueue(j);
     }
@@ -94,13 +99,16 @@ export class Outputs {
     return j ? { source: { id, title: `${label(j.kind)}: ${j.title}`, kind: "output", date: j.at, state: "text_ready" }, text: await Bun.file(this.textFile(id)).text() } : null;
   }
 
-  /** What finished since the last turn, for the next user message. */
-  news(): string {
+  /** What finished since the last turn, for the next user message. Call told() once the agent has answered. */
+  news(): { text: string; ids: string[] } {
     const fresh = this.jobs.filter((j) => !j.told && ["done", "failed", "declined"].includes(j.state));
-    if (!fresh.length) return "";
-    for (const j of fresh) j.told = true;
-    void this.save();
-    return `[Outputs since last message: ${fresh.map((j) => `${j.id} ${j.kind} of "${j.title}" ${j.state === "done" ? "delivered" : `${j.state}${j.reason ? ` (${j.reason})` : ""}`}`).join("; ")}]\n`;
+    if (!fresh.length) return { text: "", ids: [] };
+    return { ids: fresh.map((j) => j.id), text: `[Outputs since last message: ${fresh.map((j) => `${j.id} ${j.kind} of "${j.title}" ${j.state === "done" ? "delivered" : `${j.state}${j.reason ? ` (${j.reason})` : ""}`}`).join("; ")}]\n` };
+  }
+  async told(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    for (const j of this.jobs) if (ids.includes(j.id)) j.told = true;
+    await this.save();
   }
 
   tool(): AgentTool<any> {
@@ -130,7 +138,14 @@ export class Outputs {
 
   // --- a request
 
-  async request(a: { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }): Promise<object> {
+  /** One at a time: the agent may ask for several outputs at once, and ids and duplicate checks must not race. */
+  request(a: Ask): Promise<object> {
+    const run = this.asking.then(() => this.ask(a));
+    this.asking = run.catch(() => undefined);
+    return run;
+  }
+
+  private async ask(a: Ask): Promise<object> {
     if (!this.engines) throw new Error("making outputs is not connected on this server; tell the user");
     const own = a.text?.trim() || (a.source === "last_answer" ? this.turn.lastAnswer : "");
     if (!own && (!a.source || a.source === "last_answer")) throw new Error("give a source id or text");
@@ -163,7 +178,7 @@ export class Outputs {
     if (this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state)).length >= MAX_WAITING) throw new Error("too many outputs are being made; tell the user to wait for them");
 
     const id = `o${this.jobs.length + 1}`;
-    const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && j.state === "done" && kind in WRITTEN);
+    const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && kind in WRITTEN); // also when only its delivery failed: it is paid for
     const job: Job = {
       id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo,
       name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false,
@@ -218,13 +233,16 @@ export class Outputs {
     try {
       j.state = "working";
       await this.save();
-      const made = j.kind in MEDIA ? await this.makeMedia(j) : await this.makeText(j);
+      const kept = Bun.file(this.made(j.id));
+      const made = (await kept.exists()) ? { bytes: await kept.bytes(), amount: 0 } : j.kind in MEDIA ? await this.makeMedia(j) : await this.makeText(j);
       if (made && made.bytes.length > 49_000_000) throw new EngineError("too_large");
+      if (made) await Bun.write(this.made(j.id), made.bytes); // a restart here resends it instead of paying again
       j.state = "sending";
       await this.save();
       await this.send(j, made);
       j.state = "done";
       await this.save();
+      await rm(this.made(j.id), { force: true });
       this.log(j, started);
     } catch (e) {
       await this.fail(j, e instanceof EngineError ? e.code : "internal", started);
@@ -261,13 +279,17 @@ export class Outputs {
   private async makeMedia(j: Job): Promise<EngineFile> {
     const e = this.engines!, task = j.task!;
     let made: EngineFile;
-    if (j.kind === "voice") made = await e.speech(await Bun.file(this.textFile(j.id)).text(), j.trace);
+    if (j.kind === "voice") made = await e.speech(await Bun.file(this.textFile(j.id)).text(), j.trace, `${this.dir}/${this.actor}.out/voice`);
     else if (j.kind === "subtitles") made = await e.subtitles(task, j.language, j.trace);
     else if (j.kind === "audio") made = await e.audio(task, j.trace);
     else if (j.kind === "subtitled_video") made = await e.subtitledVideo(task, j.language, j.trace);
     else {
-      const ready = this.jobs.findLast((x) => x.source === j.source && x.kind === "highlights" && x.state === "done" && x.hasText);
-      made = await e.clip(task, ready ? await Bun.file(this.textFile(ready.id)).text() : await this.written(j, "highlights"), j.trace);
+      const ready = this.jobs.findLast((x) => x.source === j.source && (x.kind === "highlights" || x.kind === "highlight_clip") && x.hasText);
+      const text = ready ? await Bun.file(this.textFile(ready.id)).text() : await this.written(j, "highlights");
+      await Bun.write(this.textFile(j.id), text);
+      j.hasText = true;
+      await this.save();
+      made = await e.clip(task, text, j.trace);
     }
     j.amount = (j.amount ?? 0) + made.amount;
     return made;
@@ -278,8 +300,11 @@ export class Outputs {
     const go = async () => made
       ? this.out.file(made.bytes, `${j.name}.${EXT[j.kind] ?? EXT[j.format] ?? j.format}`, j.kind === "voice" || j.kind === "audio" ? "audio" : EXT[j.kind] === "mp4" ? "video" : "document", caption, j.replyTo)
       : this.out.text(`**${caption}**\n\n${await Bun.file(this.textFile(j.id)).text()}`, j.replyTo);
+    await this.deliver(go);
+  }
+  private async deliver(go: () => Promise<void>): Promise<void> {
     for (let i = 0; ; i++) {
-      try { return await go(); } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(1_000 * 4 ** i); }
+      try { return await go(); } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(this.retryMs * 4 ** i); }
     }
   }
 
@@ -288,7 +313,8 @@ export class Outputs {
     j.reason = reason;
     await this.save();
     this.log(j, started);
-    await this.out.text(`«${label(j.kind)}» از «${j.title}» ساخته نشد. ${REASONS[reason] ?? "مشکل از سمت ما بود؛ کمی بعد دوباره بگو."}`, j.replyTo).catch(() => undefined);
+    // If Telegram is down too, news() tells the agent, which tells the user in the next turn.
+    await this.deliver(() => this.out.text(`«${label(j.kind)}» از «${j.title}» ${reason === "send_failed" ? "ساخته شد ولی فرستاده نشد؛ دوباره بگو تا بفرستم." : `ساخته نشد. ${REASONS[reason] ?? "مشکل از سمت ما بود؛ کمی بعد دوباره بگو."}`}`, j.replyTo)).catch(() => undefined);
   }
 
   /** Counts and kinds only: no title, no text. */

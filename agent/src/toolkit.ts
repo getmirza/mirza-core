@@ -1,3 +1,5 @@
+import { mkdir, rm } from "node:fs/promises";
+
 /** Mirza's engines (ai-toolkit) called with one user's own API key: it can only act for, and charge, that user. */
 export class EngineError extends Error {
   constructor(public code: string, public status = 0) { super(code); }
@@ -89,25 +91,40 @@ export class Toolkit {
     return { bytes: await this.fetchFile(d.url), amount: d.usage_amount ?? 0 };
   }
 
-  async speech(markdown: string, trace: string): Promise<EngineFile> {
+  /** Finished parts are kept under `dir` until the whole is done, so asking again pays only for what is missing. */
+  async speech(markdown: string, trace: string, dir: string): Promise<EngineFile> {
     const parts = speechParts(speakable(markdown));
     if (!parts.length) throw new EngineError("no_text");
+    const kept = `${dir}/${Bun.hash(parts.join("\n")).toString(36)}`;
+    await mkdir(kept, { recursive: true });
     const made: Uint8Array[] = new Array(parts.length);
     let amount = 0, next = 0, failed = false;
     const worker = async () => {
       while (!failed && next < parts.length) {
         const i = next++;
-        try {
+        const part = Bun.file(`${kept}/${i}.mp3`);
+        if (await part.exists()) { made[i] = await part.bytes(); continue; }
+        for (let attempt = 0; !made[i]; attempt++) try {
           const { uid } = await this.call("POST", "/text-to-speech", trace, { text: parts[i], response_format: "mp3" });
           const d = await this.poll(`/text-to-speech/${uid}/result`, trace, (x) => ["completed", "error", "cancelled"].includes(x.status));
           const task = await this.call("GET", `/text-to-speech/${uid}`, trace).catch(() => ({}));
           if (d.status !== "completed" || !d.audio_base64) throw new EngineError(String(task.task_report).includes("insufficient_quota") ? "insufficient_quota" : "engine_failed");
           amount += task.usage_amount ?? 0;
-          made[i] = Uint8Array.fromBase64(d.audio_base64);
-        } catch (e) { failed = true; throw e; } // parts not started yet are not made, so not charged
+          const bytes = Uint8Array.fromBase64(d.audio_base64);
+          await Bun.write(part, bytes);
+          made[i] = bytes;
+        } catch (e) {
+          // Only a task that ended in an error is free to repeat; after a timeout it may still finish and charge.
+          if (attempt === 0 && e instanceof EngineError && e.code === "engine_failed") continue;
+          failed = true; // parts not started yet are not made, so not charged
+          throw e;
+        }
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    // Let running parts finish and be kept before reporting a failure.
+    const bad = (await Promise.allSettled([worker(), worker(), worker()])).find((r) => r.status === "rejected");
+    if (bad) throw (bad as PromiseRejectedResult).reason;
+    await rm(kept, { recursive: true, force: true });
     return { bytes: Buffer.concat(made.map((p, i) => (i ? withoutId3(p) : p))), amount };
   }
 

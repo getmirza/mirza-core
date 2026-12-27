@@ -45,7 +45,13 @@ export class Telegram implements Delivery {
     for (const c of chunks(text)) await this.call("sendMessage", { chat_id: this.chat, text: c });
   }
   async text(markdown: string, replyTo?: number): Promise<void> {
-    for (const c of chunks(markdown)) await this.call("sendMessage", { chat_id: this.chat, text: toHtml(c), parse_mode: "HTML", ...this.reply(replyTo) });
+    for (const c of chunks(markdown)) {
+      const to = { chat_id: this.chat, ...this.reply(replyTo) };
+      await this.call("sendMessage", { ...to, text: toHtml(c), parse_mode: "HTML" }).catch((e) => {
+        if (!/parse entities|too long/.test(String(e))) throw e;
+        return this.call("sendMessage", { ...to, text: c }); // odd markup: the text matters more than bold
+      });
+    }
   }
   async file(bytes: Uint8Array, name: string, kind: "document" | "audio" | "video", caption: string, replyTo?: number): Promise<void> {
     const f = new FormData();
