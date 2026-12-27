@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.4.2";
+export const VERSION = "0.4.3";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
