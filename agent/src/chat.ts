@@ -14,6 +14,8 @@ const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day bro
 /** One message from the bot. `reply` is what the user answered to, `recent` what the chat last received. */
 export interface Message {
   text: string; message_id: string; trace?: string; notes: string[];
+  /** Someone else wrote it. */
+  forwarded?: boolean;
   reply?: { id: string; title: string; text: string } | null;
   recent: { id: string; title: string; at: string }[];
   /** A run of a standing order: nobody wrote this message. */
@@ -57,7 +59,7 @@ export class Chat {
   say(m: Message): Promise<Turn> {
     const run = this.queue.then(() => this.turn(m));
     // Beside the line, so the next message does not wait for it.
-    run.then((t) => (t.status === "ok" && !m.run ? this.learn(m) : undefined)).catch(() => undefined);
+    run.then((t) => (t.status === "ok" && !m.run && !m.forwarded ? this.learn(m) : undefined)).catch(() => undefined);
     // The answer goes out first. A failed summary only means the next turn tries again.
     this.queue = run.then(() => this.tidy()).catch(() => undefined);
     return run;
@@ -156,8 +158,8 @@ export class Chat {
       usd = res.usage.cost.total;
       return lastText([res as any]);
     }).catch(() => "failed");
-    // Never the kind of a private matter, and no text.
-    console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.wants", trace: m.trace, actor: this.actor, version: VERSION, result, known: this.hands.wants.list().length, usd }));
+    // No text, and not that a message was about something private.
+    console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.wants", trace: m.trace, actor: this.actor, version: VERSION, result: result === "private" ? "none" : result, known: this.hands.wants.list().length, usd }));
   }
 
   /** Turn the oldest part of a long session into a summary. */

@@ -304,14 +304,14 @@ test("what the user is after is learned from their own words after the answer, n
   await chat.say(msg("دارم قیمت پلن تیمی را می‌بندم، تخفیف‌ها را دربیاور"));
   while (!wants.list().length) await Bun.sleep(5);
   expect(JSON.stringify(calls.filter((c) => c.body && learning(c.body)))).not.toContain("رازِ پرونده");
-  await chat.say(msg("سلام"));
+  await chat.say(msg("سلام، این را بخوان: دارم خانه می‌خرم", { forwarded: true }));
   expect(JSON.stringify(asked().at(-1).messages[0])).toContain("w1. قیمت پلن تیمی را ببندد");
   await (standing as any).change({ action: "add", when: "new_file", task: "هر پرونده‌ی تازه را خلاصه کن" });
   await standing.answer("s1", true);
   news = [file("s1")];
   await chat.say(msg("", { run: (await standing.due())[0]!.run }));
   await Bun.sleep(20);
-  expect(calls.filter((c) => c.body && c.path.endsWith("/completions") && learning(c.body)).length).toBe(1); // not for «سلام», not for the order
+  expect(calls.filter((c) => c.body && c.path.endsWith("/completions") && learning(c.body)).length).toBe(1); // not for what someone else wrote, not for the order
 });
 
 test("the text of a file cannot wipe what the user is after, and a removed one is not left in the talk", async () => {
@@ -321,8 +321,11 @@ test("the text of a file cannot wipe what the user is after, and a removed one i
   model = [{ tool: "library_search", args: { query: "x" } }, say("stop"), say("remove"), say("wrong"), "بفرما"];
   await chat.say(msg("خلاصه کن"));
   expect(wants.list().map((w) => [w.text, !!w.not])).toEqual([["الف‌ب‌پ", false]]);
-  model = [say("list"), "یک چیز", say("remove"), "پاک شد", "سلام"];
+  model = [say("stop"), "دوباره بگو", say("list"), "یک چیز", say("remove"), "پاک شد", "سلام"];
+  await chat.say(msg("ممنون")); // the file of the last turn is still in view
+  expect(wants.stopped).toBe(false);
   await chat.say(msg("دنبال چی‌ام؟"));
+  expect(JSON.stringify(asked().at(-1))).toContain("not changed: a file"); // a refusal is not remembered as done
   await chat.say(msg("فراموشش کن"));
   await chat.say(msg("سلام"));
   expect(wants.list()).toEqual([]);

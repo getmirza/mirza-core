@@ -139,7 +139,7 @@ export class Outputs {
     return {
       name: "make_output",
       label: "make",
-      description: "Make something from a file and send it to the chat by itself when ready. Use for PDF/Word files, whole-file notes, minutes, quiz, outline, highlights, translation, summary of a long file, voice, subtitles, video. One call per source and kind.",
+      description: "Make something from a file and send it to the chat by itself when ready. Use for PDF/Word files, whole-file notes, minutes, quiz, outline, highlights, translation, summary of a long file, voice, subtitles, video. One call per source and kind: two files are two calls, each with its file id. Never write a quiz, minutes or notes of a file yourself.",
       parameters: {
         type: "object",
         properties: {
