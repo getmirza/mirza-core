@@ -59,6 +59,8 @@ export class Shelf {
     return this.ask(`${files.length === 1 ? "این فایل" : `این ${files.length.toLocaleString("fa-IR")} فایل`} از کتابخانه‌ات برداشته شود؟\n${files.map((f) => `• ${f.title} (${f.day})`).join("\n")}`, files);
   }
 
+  /** What else is known about the user goes with the notes. */
+  onForget: () => Promise<void> = async () => {};
   /** Forgetting everything cannot be undone, and text in a file could ask for it. */
   forgetAll(): Promise<string> { return this.ask("هر چه گفته بودی یادم بماند فراموش شود؟", [], true); }
 
@@ -84,7 +86,7 @@ export class Shelf {
     let left: Removal["files"] = [];
     ask.state = yes && !old ? "removed" : "declined"; // set first: a second tap must do nothing
     if (ask.state === "removed") {
-      const done = await Promise.allSettled(ask.memory ? [this.bot.action("forget", { number: "all" })] : ask.files.map((f) => this.bot.remove(f.id)));
+      const done = await Promise.allSettled(ask.memory ? [this.bot.action("forget", { number: "all" }), this.onForget()] : ask.files.map((f) => this.bot.remove(f.id)));
       left = ask.files.filter((_, i) => done[i]!.status === "rejected");
       if (done.some((d) => d.status === "rejected")) ask.state = "failed";
       this.lib.refresh();

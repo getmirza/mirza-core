@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.5.2";
+export const VERSION = "0.6.0";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -24,7 +24,7 @@ export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; r
 export interface Step { tool: string; about: string; file?: string; state: "running" | "done" | "failed" }
 const MAX_STEPS_SHOWN = 30;
 
-const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search"]);
+const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search", "wants"]);
 /** Said with every message of the app: once in the prompt was not enough, answers named files in plain text. */
 const APP_NOTE = "[Qalam app] (Write each file you name as [title](file:ID) and each moment as [01:24](file:ID@84), 84 being its second.)\n";
 /** Links to library files work only in the app. */
@@ -48,7 +48,7 @@ export class Chat {
   private async step(tool: string, a: any): Promise<Step> {
     const id: string | undefined = a?.id ?? a?.source ?? a?.ids?.[0];
     const found = id && (/^o\d+$/.test(id) ? (await this.hands.outputs.read(id))?.source : await this.hands.lib.find(id).catch(() => null));
-    const what = found ? found.title : a?.query ?? a?.question ?? a?.title ?? "";
+    const what = found ? found.title : a?.query ?? a?.question ?? a?.title ?? (tool === "wants" ? a?.text : undefined) ?? "";
     return { tool: tool === "make_output" ? `make_${a?.kind}` : tool, about: String(what).slice(0, 120), ...(found && found.kind !== "output" && found.kind !== "message" && { file: found.id }), state: "running" };
   }
 
@@ -126,7 +126,7 @@ export class Chat {
     console.log(JSON.stringify({
       at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: app ? "app" : "bot", standing: !!order, skipped, version: VERSION, model: this.hands.model,
       status: failure ? "failed" : "ok", reason, ms: Date.now() - started, calls: replies.length,
-      tools, replied: !!m.reply,
+      tools, replied: !!m.reply, wants: this.hands.wants.list().length,
       input: sum((u) => u.input), cached: sum((u) => u.cacheRead), cache_write: sum((u) => u.cacheWrite), output: sum((u) => u.output), usd: +sum((u) => u.cost.total).toFixed(6),
     }));
     const again = m.run ? await standing.end(m.run, { ok: !failure, acted, skipped, reason }).catch(() => false) : undefined;

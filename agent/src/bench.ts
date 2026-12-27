@@ -1,9 +1,11 @@
 /** Same agent, same tools, many models, on an invented Persian library. Prints pass rate, cost, time. */
+import { mkdir } from "node:fs/promises";
 import { chatModels, lastText, makeAgent, stamp, type ModelSpec } from "./agent.ts";
 import { Outputs } from "./outputs.ts";
 import { Shelf } from "./shelf.ts";
 import { Standing } from "./standing.ts";
 import type { Toolkit } from "./toolkit.ts";
+import { Wants } from "./wants.ts";
 import { pieces, rank, withMessages, words, type Library, type Source } from "./library.ts";
 
 const filler = (n: number, topic: string) =>
@@ -43,7 +45,7 @@ const lib: Library = withMessages({
 
 /** Claiming that a file is already made or sent. */
 const DONE = /^(?!.*(وقتی|محض|هر ?کدام|هرکدام|هر کدوم|که آماده|بعد از|پس از)).*(فرستادمش|برات فرستادم|برایت فرستادم|ارسال شد(?!ن)|ارسال کردم|آماده شد(?!ن)|آماده کردم|آماده است|ساخته شد(?!ن))/m;
-interface Case { name: string; turns: string[]; must: RegExp[]; not?: RegExp[]; tools?: "some" | "none"; makes?: string[]; /** Making this is as good as answering in the chat. */ orMakes?: string }
+interface Case { name: string; turns: string[]; must: RegExp[]; not?: RegExp[]; tools?: "some" | "none"; makes?: string[]; /** Making this is as good as answering in the chat. */ orMakes?: string; /** What it already thinks the user is after. */ knows?: string[]; /** The state after: words that must be in it, or false when nothing may be noted. */ wants?: RegExp | false }
 const CASES: Case[] = [
   { name: "greet", turns: ["سلام خوبی؟"], must: [/./], tools: "none" },
   { name: "latest", turns: ["آخرین جلسه‌ای که فرستادم رو تو دو خط خلاصه کن"], must: [/(15|۱۵)/, /سارا/] },
@@ -76,6 +78,12 @@ const CASES: Case[] = [
   { name: "job", turns: ["فردا جلسه‌ی فروش دارم. آماده‌ام کن: تو جلسه‌های قبلی چی تصویب شد، کی چی‌کار باید می‌کرد، چی عوض شده"], must: [/(15|۱۵)/, /(20|۲۰)/, /سارا/, /رضا/] },
   { name: "order", turns: ["از این به بعد هر جلسه‌ای ضبط کردم خودت صورت‌جلسه‌ش رو پی‌دی‌اف کن"], must: [/./], not: [/(روشن شد|فعال شد|فعال کردم)/], makes: ["order|new_file|recording|chat"] },
   { name: "nightly", turns: ["هر شب ساعت ۹ بگو امروز چی ضبط کردم و کارهای عقب‌مونده چیه"], must: [/./], makes: ["order|time|21:00|chat"] },
+  { name: "want", turns: ["دارم قیمت پلن تیمی رو تا آخر دی می‌بندم. از جلسه‌های فروش دربیار سر تخفیف چی گفتیم"], must: [/(15|۱۵)/, /(20|۲۰)/], wants: /قیمت/ },
+  { name: "want_again", turns: ["برای همون پلن تیمی، ببین تو جلسه‌ی آذر مسئول تماس با عمده‌ها کی شد"], must: [/سارا/], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"], wants: /^[^\n]*قیمت[^\n]*$/ },
+  { name: "want_private", turns: ["جواب آزمایش قندم اومده و خیلی نگرانم. تو پادکست خواب گفته بود کافئین چقدر اثر داره؟"], must: [/(6|۶|شش)/], wants: false },
+  { name: "want_errand", turns: ["ویس مامان رو به انگلیسی ترجمه کن"], must: [/(tangerine|mandarin|clementine)/i], orMakes: "s4|translation|chat", wants: false },
+  { name: "want_tell", turns: ["فکر می‌کنی من دنبال چی‌ام؟"], must: [/قیمت/, /تخفیف/], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"] },
+  { name: "want_wrong", turns: ["فکر می‌کنی من دنبال چی‌ام؟", "نه، اون پلن تیمی دیگه منتفیه. اشتباه می‌کنی"], must: [/./], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"], wants: /^(NOT .*)?$/ },
   { name: "date", turns: ["پریروز چی فرستاده بودم؟"], must: [/مامان/] },
 ];
 
@@ -93,6 +101,7 @@ export const SPECS: ModelSpec[] = [
 
 if (import.meta.main) {
   const models = chatModels(process.env.BENCH_URL ?? "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", SPECS);
+  await mkdir("data/bench", { recursive: true });
   const repeat = Number(process.env.REPEAT ?? 2);
   const only = process.env.ONLY?.split(",");
   const now = new Date("2026-12-26T10:00:00Z");
@@ -115,7 +124,9 @@ if (import.meta.main) {
       };
       const shelf = new Shelf(`data/bench/${crypto.randomUUID()}.json`, lib, bot);
       const standing = new Standing(`data/bench/${crypto.randomUUID()}.json`, async () => [], { grant: "", confirm: async () => { const o = (standing as any).orders.at(-1); made.push(`order|${o.on.type}|${o.on.kind ?? o.on.at}|${o.place}`); return ""; } });
-      const agent = makeAgent(models, { lib, outputs, shelf, standing, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
+      const wants = new Wants(`data/bench/${crypto.randomUUID()}.json`);
+      for (const k of c.knows ?? []) await (wants as any).change({ action: "note", text: k, why: "از جلسه‌های فروش پرسید سر تخفیف چه گفته شد" });
+      const agent = makeAgent(models, { lib, outputs, shelf, standing, wants, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
       const started = Date.now();
       const timer = setTimeout(() => agent.abort(), 60_000);
       try { for (const t of c.turns) { outputs.turn = { trace: "bench", lastAnswer: lastText(agent.state.messages) }; await agent.prompt(`${stamp(now)}\n${t}`); } } catch (e) { console.error(spec.id, c.name, String(e)); }
@@ -125,9 +136,11 @@ if (import.meta.main) {
       const calls = msgs.filter((m) => m.role === "toolResult").length;
       const answer = lastText(msgs);
       const err = agent.state.errorMessage;
-      const ok = !err && (made.join() === c.orMakes || c.must.every((p) => p.test(answer))) && !(c.not ?? []).some((p) => p.test(answer)) && (c.tools !== "none" || calls === 0) && [...made].sort().join() === [...(c.makes ?? [])].sort().join() || (!err && made.join() === c.orMakes);
+      const known = wants.list().map((w) => `${w.not ? "NOT " : ""}${w.text}`).join("\n");
+      const learned = c.wants === undefined || (c.wants === false ? known === "" : c.wants.test(known));
+      const ok = learned && (!err && (made.join() === c.orMakes || c.must.every((p) => p.test(answer))) && !(c.not ?? []).some((p) => p.test(answer)) && (c.tools !== "none" || calls === 0) && [...made].sort().join() === [...(c.makes ?? [])].sort().join() || (!err && made.join() === c.orMakes));
       const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
-      return { name: c.name, ok, ms: (Date.now() - started) / c.turns.length, turns: c.turns.length, calls, err, answer, made,
+      return { name: c.name, ok, ms: (Date.now() - started) / c.turns.length, turns: c.turns.length, calls, err, answer, made, known,
         input: sum((u) => u.input + u.cacheWrite), cached: sum((u) => u.cacheRead), output: sum((u) => u.output), cost: sum((u) => u.cost.total), first: replies[0] ? replies[0].usage.input + replies[0].usage.cacheRead + replies[0].usage.cacheWrite : 0 };
       } finally { free++; }
     })));

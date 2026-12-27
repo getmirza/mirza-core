@@ -10,6 +10,7 @@ import { SessionStore } from "./session.ts";
 import { Shelf } from "./shelf.ts";
 import { Standing } from "./standing.ts";
 import { Toolkit } from "./toolkit.ts";
+import { Wants } from "./wants.ts";
 
 /** The bot's routes, with a model that answers from a list. Real HTTP. */
 let calls: { path: string; auth: string | null; body: any }[] = [];
@@ -53,10 +54,11 @@ async function make() {
   const url = server.url.href.replace(/\/$/, "");
   const bot = new Bot(url, "grant1"), lib = withMessages(base, (id) => bot.message(id));
   const outputs = new Outputs(dir, "u", "t", lib, new Toolkit(url, bot.auth), bot, 1), shelf = new Shelf(`${dir}/r.json`, lib, bot, (id) => (id === "o1" ? "s1" : undefined));
-  const standing = new Standing(`${dir}/orders.json`, async () => news, bot);
+  const standing = new Standing(`${dir}/orders.json`, async () => news, bot), wants = new Wants(`${dir}/wants.json`);
+  shelf.onForget = () => wants.forget();
   await outputs.open();
   const models = chatModels(`${url}/llm`, "UNUSED", [{ id: "m", input: 1, output: 1, cacheRead: 1 }]);
-  return { bot, lib, outputs, shelf, standing, chat: new Chat(models, { lib, outputs, shelf, standing, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
+  return { bot, lib, outputs, shelf, standing, wants, chat: new Chat(models, { lib, outputs, shelf, standing, wants, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
 }
 const msg = (text: string, more: Partial<Message> = {}): Message => ({ text, message_id: "7", notes: [], recent: [], ...more });
 const asked = () => calls.filter((c) => c.path.endsWith("/completions")).map((c) => c.body);
@@ -131,13 +133,15 @@ test("a removal that failed is said to have failed", async () => {
 });
 
 test("forgetting everything waits for the user's tap", async () => {
-  const { chat, shelf } = await make();
+  const { chat, shelf, wants } = await make();
+  await (wants as any).change({ action: "note", text: "x", why: "y" });
   model = [{ tool: "bot", args: { action: "forget", value: "all" } }, "پرسیدم"];
   await chat.say(msg("همه را فراموش کن"));
   const forgot = () => calls.filter((c) => c.path === "POST /action").map((c) => c.body);
   expect(forgot()).toEqual([]);
   expect(await shelf.answer(calls.find((c) => c.path === "POST /send")!.body.question, true)).toBe("فراموش کردم.");
   expect(forgot()).toEqual([{ name: "forget", args: { number: "all" } }]);
+  expect(wants.list()).toEqual([]);
 });
 
 test("a full disk or a broken file does not take the answer away", async () => {
@@ -289,4 +293,20 @@ test("an order that runs alone renames only its own file, and removes, remembers
   expect(standing.list()[0]).toMatchObject({ state: "off", why: "no_credit" });
   model = [{ tool: "bot", args: { action: "balance" } }, "ببین"];
   expect((await chat.say(msg("سکه؟"))).tools).toEqual(["bot:ok"]); // back to normal for the user
+});
+
+test("what the user is after is noted from their work, shown as a step and known in the next message, never by an order that runs alone", async () => {
+  const { chat, wants, standing } = await make();
+  model = [{ tool: "wants", args: { action: "note", text: "می‌خواهد قیمت پلن تیمی را ببندد", why: "تخفیف‌ها را خواست" } }, "بفرما", "باشه"];
+  const turn = await chat.say(msg("تخفیف‌ها را دربیاور"));
+  expect(turn).toMatchObject({ acted: false, steps: [{ tool: "wants", about: "می‌خواهد قیمت پلن تیمی را ببندد", state: "done" }] });
+  await chat.say(msg("سلام"));
+  expect(JSON.stringify(asked().at(-1).messages[0])).toContain("w1. می‌خواهد قیمت پلن تیمی را ببندد");
+  await (standing as any).change({ action: "add", when: "new_file", task: "خلاصه کن" });
+  await standing.answer("s1", true);
+  news = [file("s1")];
+  const [run] = await standing.due();
+  model = [{ tool: "wants", args: { action: "note", text: "از پرونده", why: "x" } }, "نشد"];
+  await chat.say(msg("", { run: run!.run }));
+  expect(wants.list().length).toBe(1);
 });

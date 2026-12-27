@@ -4,6 +4,7 @@ import type { Bot } from "./bot.ts";
 import type { Outputs } from "./outputs.ts";
 import type { Shelf } from "./shelf.ts";
 import type { Standing } from "./standing.ts";
+import type { Wants } from "./wants.ts";
 
 const str = (description: string) => ({ type: "string", description });
 const text = (value: unknown) => ({
@@ -33,7 +34,7 @@ const APP_SCREENS: Record<string, string> = {
 };
 const CHANGES = ["set_language", "set_voice_engine", "save_note", "remember", "forget"];
 
-export interface Hands { lib: Library; outputs: Outputs; shelf: Shelf; standing: Standing; bot: Pick<Bot, "action" | "search">; model: string }
+export interface Hands { lib: Library; outputs: Outputs; shelf: Shelf; standing: Standing; wants: Wants; bot: Pick<Bot, "action" | "search">; model: string }
 
 function botTool({ lib, outputs, shelf, bot }: Hands): AgentTool<any> {
   return {
@@ -75,7 +76,7 @@ export function withMarks(page: string, start: number, moments: Moment[]): strin
 
 /** Short descriptions on purpose: they are sent on every request. */
 export function agentTools(hands: Hands): AgentTool<any>[] {
-  const { lib, outputs, shelf, standing, bot, model } = hands;
+  const { lib, outputs, shelf, standing, wants, bot, model } = hands;
   return [
     {
       name: "library_list",
@@ -139,6 +140,6 @@ export function agentTools(hands: Hands): AgentTool<any>[] {
     shelf.tool(),
     standing.tool(),
     // Settings, memory and screens are for someone who is there: text in a new file could ask for them.
-    ...(standing.running ? [] : [botTool(hands)]),
+    ...(standing.running ? [] : [wants.tool(), botTool(hands)]),
   ];
 }

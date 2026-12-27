@@ -12,6 +12,7 @@ import { Outputs } from "./outputs.ts";
 import { SessionStore, writeWhole } from "./session.ts";
 import { Shelf } from "./shelf.ts";
 import { DAILY, Standing, type Due } from "./standing.ts";
+import { Wants } from "./wants.ts";
 import { Toolkit } from "./toolkit.ts";
 
 const IDLE_MS = 20 * 60_000;
@@ -26,7 +27,7 @@ const models = chatModels(`${botUrl}/llm`, "UNUSED", SPECS); // each call carrie
 
 /** One private chat of one user. */
 interface Who { user_id: string; platform: string; chat_id: string }
-interface Person { bot: Bot; chat: Chat; outputs: Outputs; shelf: Shelf; standing: Standing; used: number; turns: number }
+interface Person { bot: Bot; chat: Chat; outputs: Outputs; shelf: Shelf; standing: Standing; wants: Wants; used: number; turns: number }
 const people = new Map<string, Promise<Person>>();
 const actorOf = (w: Who) => createHash("sha256").update(`${w.user_id}|${w.platform}|${w.chat_id}`).digest("hex").slice(0, 12);
 
@@ -37,9 +38,11 @@ async function open(who: Who, grant: string): Promise<Person> {
   const outputs = new Outputs(dir, actor, VERSION, lib, new Toolkit(botUrl, bot.auth), bot);
   const shelf = new Shelf(`${dir}/${actor}.removals.json`, lib, bot, (id) => outputs.madeFrom(id));
   const standing = new Standing(`${dir}/${actor}${ORDERS}`, (after) => filesSince(mongo, who.user_id, after), bot);
+  const wants = new Wants(`${dir}/${actor}.wants.json`);
+  shelf.onForget = () => wants.forget();
   outputs.onBroke = (run) => standing.broke(run);
-  await Promise.all([outputs.open(), shelf.open(), standing.open()]);
-  return { bot, outputs, shelf, standing, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, standing, bot, model }, store, actor, () => bot.grant) };
+  await Promise.all([outputs.open(), shelf.open(), standing.open(), wants.open()]);
+  return { bot, outputs, shelf, standing, wants, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, standing, wants, bot, model }, store, actor, () => bot.grant) };
 }
 
 /** The grant is kept, so a job cut by a restart can still be finished and delivered. */
