@@ -1,62 +1,65 @@
-/** Development bot: long polling, answers only the owner. */
-import { createHash } from "node:crypto";
-import { chatModels } from "./agent.ts";
-import { SPECS } from "./bench.ts";
-import { Chat, VERSION } from "./chat.ts";
-import { mongoLibrary, ownerOf } from "./mongo.ts";
-import { Outputs } from "./outputs.ts";
-import { SessionStore } from "./session.ts";
-import { Telegram } from "./telegram.ts";
-import { Toolkit } from "./toolkit.ts";
+/**
+ * The Mirza bot, seen from the agent. The bot holds the service key and the
+ * messenger; every call here carries a grant it signed for one user and chat,
+ * so the agent can act for, charge and write to that user only.
+ */
+import type { Delivery, Shown } from "./outputs.ts";
 
-const need = (k: string) => process.env[k] ?? (() => { throw new Error(`${k} is not set`); })();
-const token = need("AGENT_DEV_BOT_TOKEN");
-const owner = need("OWNER_CHAT_ID");
-const uri = need("MONGO_URI");
-const model = process.env.AGENT_MODEL ?? "openai/gpt-6-luna";
-
-const tg = new Telegram(token, owner);
-
-const user = await ownerOf(uri, owner);
-const actor = createHash("sha256").update(user).digest("hex").slice(0, 12);
-const store = new SessionStore(process.env.DATA_DIR ?? "data", actor);
-const models = chatModels("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", SPECS);
-const lib = await mongoLibrary(uri, user, owner, store);
-// The owner's own API key: engines act for and charge that account only.
-const key = process.env.MIRZA_API_KEY;
-const engines = key ? new Toolkit(process.env.TOOLKIT_URL ?? "http://ai-toolkit:8000/api/ai/v1", process.env.MEDIA_URL ?? "http://media:8000/api/media/v1", key) : null;
-const outputs = new Outputs(process.env.DATA_DIR ?? "data", actor, VERSION, lib, engines, tg);
-await outputs.open();
-const chat = new Chat(models, model, lib, outputs, store, actor);
-
-async function handle(m: any): Promise<void> {
-  if (String(m.chat.id) !== owner || m.chat.type !== "private") return;
-  if (m.text === "/start") return tg.plain("سلام. این نسخه‌ی آزمایشی ایجنت میرزاست. به کتابخانه‌ات و گفت‌وگوهای قبلی‌ات دسترسی دارد، خروجی می‌سازد (جزوه، خلاصه، پی‌دی‌اف، ورد، زیرنویس، صدا) و همه‌چیز یک گفت‌وگوی پیوسته است. فعلا فقط متن می‌گیرد.");
-  if (!m.text) return tg.plain("در این نسخه‌ی آزمایشی فقط پیام متنی می‌گیرم. فایل را در بات اصلی بفرست؛ یک دقیقه بعد از آماده‌شدن، اینجا هم می‌بینمش.");
-  const type = () => void tg.call("sendChatAction", { chat_id: owner, action: "typing" }).catch(() => undefined);
-  const typing = setInterval(type, 4_000);
-  type();
-  try { await tg.plain((await chat.say(m.text, m.message_id)).text); } finally { clearInterval(typing); }
+export class BotError extends Error {
+  constructor(public status: number) { super(`bot_${status || "unreachable"}`); }
 }
 
-async function tap(q: any): Promise<void> {
-  tg.call("answerCallbackQuery", { callback_query_id: q.id }).catch(() => undefined);
-  const [, choice, id] = /^job:(yes|no):(o\d+)$/.exec(q.data ?? "") ?? [];
-  if (String(q.from.id) !== owner || !id || !q.message) return;
-  await tg.call("editMessageText", { chat_id: owner, message_id: q.message.message_id, text: await outputs.answer(id, choice === "yes") });
-}
+export class Bot implements Delivery {
+  /** `grant` is replaced by every new message, so long jobs use the newest one. */
+  constructor(readonly base: string, public grant: string) {}
 
-const lost = (event: string) => (e: unknown) => console.error(JSON.stringify({ at: new Date().toISOString(), event, reason: String(e).replaceAll(token, "***") }));
-console.log(JSON.stringify({ event: "agent.start", version: VERSION, bot: (await tg.call("getMe", {})).username, model, actor, outputs: !!engines }));
-for (let offset = 0; ; ) {
-  try {
-    for (const u of await tg.call("getUpdates", { offset, timeout: 50, allowed_updates: ["message", "callback_query"] }, 60_000)) {
-      offset = u.update_id + 1;
-      if (u.message) handle(u.message).catch(lost("agent.reply_failed"));
-      if (u.callback_query) tap(u.callback_query).catch(lost("agent.tap_failed"));
-    }
-  } catch (e) {
-    lost("agent.poll_failed")(e);
-    await Bun.sleep(5_000);
+  auth = (): Record<string, string> => ({ authorization: `Bearer ${this.grant}` });
+
+  private async call(method: string, path: string, body?: object | Uint8Array, headers: Record<string, string> = {}, ms = 60_000): Promise<Response> {
+    const raw = body instanceof Uint8Array;
+    let res: Response;
+    try {
+      res = await fetch(this.base + path, {
+        method, signal: AbortSignal.timeout(ms),
+        headers: { ...this.auth(), "content-type": raw ? "application/octet-stream" : "application/json", ...headers },
+        ...(body ? { body: raw ? (body as BodyInit) : JSON.stringify(body) } : {}),
+      });
+    } catch { throw new BotError(0); }
+    if (!res.ok) throw new BotError(res.status);
+    return res;
+  }
+
+  private async sent(res: Promise<Response>): Promise<string> { return ((await (await res).json()) as any).message_id; }
+
+  text(text: string, replyTo?: string, result?: Shown): Promise<string> {
+    return this.sent(this.call("POST", "/send", { text, reply_to: replyTo, ...(result && { title: result.title, action: result.action, task_uid: result.task }) }));
+  }
+  confirm(text: string, question: string, replyTo?: string): Promise<string> {
+    return this.sent(this.call("POST", "/send", { text, question, reply_to: replyTo }));
+  }
+  file(bytes: Uint8Array, name: string, kind: "document" | "voice" | "video", caption: string, replyTo?: string): Promise<string> {
+    // In a header, percent-encoded: names of files must not reach access logs.
+    const meta = encodeURIComponent(JSON.stringify({ name, kind, caption: caption.slice(0, 1_000), reply_to: replyTo }));
+    return this.sent(this.call("POST", "/file", bytes, { "x-file-meta": meta }, 300_000));
+  }
+
+  /** The text of a message or result of this chat; ids are the messenger's. */
+  async message(id: string): Promise<{ title: string; text: string; task_uid: string } | null> {
+    try { return (await (await this.call("GET", `/message/${encodeURIComponent(id)}`)).json()) as any; }
+    catch (e) { if (e instanceof BotError && e.status === 404) return null; throw e; }
+  }
+
+  async action(name: string, args: Record<string, string>): Promise<any> { return (await this.call("POST", "/action", { name, args })).json(); }
+
+  async rename(id: string, title: string): Promise<void> { await this.call("PATCH", `/engine/library/sources/${id}`, { title }); }
+  async remove(id: string): Promise<void> { await this.call("DELETE", `/engine/library/sources/${id}`); }
+
+  /** A chat call without tools of ours: the engine then searches the web by itself. */
+  async search(question: string, model: string): Promise<string> {
+    const res = await this.call("POST", "/llm/chat/completions", {
+      model, messages: [{ role: "user", content: `Search the web, then answer in at most 200 words with the facts and the source links.\n\n${question}` }],
+    }, {}, 60_000);
+    const piece = JSON.parse((await res.text()).split("\n")[0]!.slice(6));
+    return piece.choices[0].delta.content;
   }
 }

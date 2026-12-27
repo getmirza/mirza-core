@@ -1,0 +1,79 @@
+/** Changes to the library: rename at once, remove only after the user's own tap. */
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { Bot } from "./bot.ts";
+import type { Library } from "./library.ts";
+
+const MAX_REMOVE = 20;
+const CONFIRM_MS = 60 * 60_000;
+interface Removal { id: string; at: string; files: { id: string; title: string }[]; state: "asked" | "removed" | "failed" | "declined"; told: boolean }
+
+export class Shelf {
+  private asked: Removal[] = [];
+  replyTo?: string;
+  constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove">) {}
+
+  async open(): Promise<void> { const f = Bun.file(this.file); if (await f.exists()) this.asked = await f.json(); }
+  private async save(): Promise<void> { await Bun.write(this.file, JSON.stringify(this.asked.slice(-50))); }
+
+  tool(): AgentTool<any> {
+    return {
+      name: "library_edit",
+      label: "edit",
+      description: "Rename one file of the library, or remove files from it. Removing asks the user with buttons by itself.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["rename", "remove"] },
+          ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_REMOVE, description: "File ids from library_list or library_search" },
+          title: { type: "string", description: "New name, for rename" },
+        },
+        required: ["action", "ids"],
+      },
+      executionMode: "sequential",
+      execute: async (_id, a: any) => ({ content: [{ type: "text", text: await this.edit(a) }], details: {} }),
+    };
+  }
+
+  private async edit(a: { action: string; ids: string[]; title?: string }): Promise<string> {
+    const found = await Promise.all([...new Set(a.ids)].map((id) => this.lib.find(id)));
+    if (found.some((f) => !f || f.kind === "message")) throw new Error("only files of the library; take their ids from library_list or library_search");
+    const files = found.map((f) => ({ id: f!.id, title: f!.title }));
+    if (a.action === "rename") {
+      const title = a.title?.trim().slice(0, 200);
+      if (!title || files.length !== 1) throw new Error("rename needs one id and a title");
+      await this.bot.rename(files[0]!.id, title);
+      this.lib.refresh();
+      return "renamed";
+    }
+    const ask: Removal = { id: `d${Date.now().toString(36)}`, at: new Date().toISOString(), files, state: "asked", told: false };
+    this.asked.push(ask);
+    await this.save();
+    await this.bot.confirm(`${files.length === 1 ? "این فایل" : `این ${files.length.toLocaleString("fa-IR")} فایل`} از کتابخانه‌ات برداشته شود؟\n${files.map((f) => `• ${f.title}`).join("\n")}`, ask.id, this.replyTo);
+    return "waiting: the user was just asked with yes/no buttons; do not ask again and do not say it is removed";
+  }
+
+  async answer(id: string, yes: boolean): Promise<string> {
+    const ask = this.asked.find((x) => x.id === id);
+    if (!ask || ask.state !== "asked") return "این درخواست قبلا جواب گرفته است.";
+    const old = Date.now() - Date.parse(ask.at) > CONFIRM_MS;
+    ask.state = yes && !old ? "removed" : "declined"; // set first: a second tap must do nothing
+    if (ask.state === "removed") {
+      const done = await Promise.allSettled(ask.files.map((f) => this.bot.remove(f.id)));
+      if (done.some((d) => d.status === "rejected")) ask.state = "failed";
+      this.lib.refresh();
+    }
+    await this.save();
+    if (old) return "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو.";
+    if (!yes) return "باشد، دست نزدم.";
+    return ask.state === "failed" ? "همه‌ی فایل‌ها برداشته نشد. کمی بعد دوباره بگو." : `از کتابخانه برداشته شد:\n${ask.files.map((f) => `• ${f.title}`).join("\n")}`;
+  }
+
+  /** What the user's taps did since the last turn. */
+  news(): { text: string; seen: () => Promise<void> } {
+    const fresh = this.asked.filter((x) => x.state !== "asked" && !x.told);
+    return {
+      text: fresh.length ? `[Library since last message: ${fresh.map((x) => `${x.state === "declined" ? "user declined removing" : x.state} ${x.files.map((f) => `"${f.title}"`).join(", ")}`).join("; ")}]\n` : "",
+      seen: async () => { if (fresh.length) { for (const x of fresh) x.told = true; await this.save(); } },
+    };
+  }
+}

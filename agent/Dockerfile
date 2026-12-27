@@ -5,4 +5,4 @@ RUN bun install --frozen-lockfile --production
 COPY src ./src
 RUN mkdir data && chown bun data
 USER bun
-CMD ["bun", "src/bot.ts"]
+CMD ["bun", "src/serve.ts"]

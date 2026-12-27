@@ -1,0 +1,116 @@
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { chatModels } from "./agent.ts";
+import { Bot } from "./bot.ts";
+import { Chat, type Message } from "./chat.ts";
+import { withMessages, type Library } from "./library.ts";
+import { Outputs } from "./outputs.ts";
+import { SessionStore } from "./session.ts";
+import { Shelf } from "./shelf.ts";
+import { Toolkit } from "./toolkit.ts";
+
+/** The bot's routes, with a model that answers from a list. Real HTTP. */
+let calls: { path: string; auth: string | null; body: any }[] = [];
+let model: any[] = [], removeStatus = 204;
+const server = Bun.serve({
+  port: 0,
+  async fetch(r) {
+    const path = `${r.method} ${new URL(r.url).pathname}`;
+    const body: any = r.method === "GET" || r.method === "DELETE" ? null : await r.json();
+    calls.push({ path, auth: r.headers.get("authorization"), body });
+    if (path === "POST /llm/chat/completions") {
+      const next = model.shift();
+      if (typeof next === "number") return Response.json({ error_code: "insufficient_quota" }, { status: next });
+      const message = typeof next === "string" ? { role: "assistant", content: next } : { role: "assistant", content: "", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: next.tool, arguments: JSON.stringify(next.args) } }] };
+      const piece = { id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: message, finish_reason: typeof next === "string" ? "stop" : "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } };
+      return new Response(`data: ${JSON.stringify(piece)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }
+    if (path === "GET /message/55") return Response.json({ id: "m55", title: "جزوه", text: "متن کامل جزوه", task_uid: "job1" });
+    if (path === "POST /action") return Response.json({ shown: true });
+    if (path === "POST /send") return Response.json({ message_id: "900" });
+    if (path.startsWith("DELETE /engine/library/sources/")) return new Response(null, { status: removeStatus });
+    return new Response(null, { status: 404 });
+  },
+});
+afterAll(() => { server.stop(true); });
+
+const file = (id: string) => ({ id, title: `فایل ${id}`, kind: "recording", date: "2026-12-24", state: "text_ready" });
+let refreshed = 0;
+const base: Library = {
+  list: async () => [file("s1")], search: async () => [], history: async () => [],
+  read: async () => null, find: async (id) => (id === "s1" ? file("s1") : null),
+  task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
+  byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
+};
+let dir = "";
+beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
+
+async function make() {
+  const url = server.url.href.replace(/\/$/, "");
+  const bot = new Bot(url, "grant1"), lib = withMessages(base, (id) => bot.message(id));
+  const outputs = new Outputs(dir, "u", "t", lib, new Toolkit(url, bot.auth), bot, 1), shelf = new Shelf(`${dir}/r.json`, lib, bot);
+  await outputs.open();
+  const models = chatModels(`${url}/llm`, "UNUSED", [{ id: "m", input: 1, output: 1, cacheRead: 1 }]);
+  return { bot, lib, outputs, shelf, chat: new Chat(models, { lib, outputs, shelf, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
+}
+const msg = (text: string, more: Partial<Message> = {}): Message => ({ text, message_id: "7", notes: [], recent: [], ...more });
+const asked = () => calls.filter((c) => c.path.endsWith("/completions")).map((c) => c.body);
+
+test("the model sees the reply, what is new in the chat and the user's notes, and pays with the grant", async () => {
+  const { chat } = await make();
+  model = ["باشه", "دوباره"];
+  const recent = [{ id: "m55", title: "جزوه", at: new Date().toISOString() }];
+  const turn = await chat.say(msg("اینو ببین", { reply: { id: "m40", title: "پیام", text: "متن پیام" }, recent, notes: ["کوتاه جواب بده"] }));
+  expect(turn).toMatchObject({ text: "باشه", status: "ok", acted: false });
+  const [system, user] = asked()[0].messages.map((m: any) => (typeof m.content === "string" ? m.content : m.content.map((c: any) => c.text).join("")));
+  expect(system).toContain("1. کوتاه جواب بده");
+  expect(user).toContain("متن پیام");
+  expect(user).toContain('m55 "جزوه"');
+  expect(refreshed).toBe(1);
+  expect(calls[0]!.auth).toBe("Bearer grant1");
+  await chat.say(msg("بعدی", { recent })); // told once only
+  expect(JSON.stringify(asked()[1].messages.at(-1))).not.toContain("m55");
+});
+
+test("without credit nothing was done, so the bot may answer by itself", async () => {
+  const { chat } = await make();
+  model = [402];
+  expect(await chat.say(msg("سلام"))).toMatchObject({ status: "failed", acted: false, reason: "provider_402" });
+});
+
+test("a failure after a tool acted is never answered twice", async () => {
+  const { chat } = await make();
+  model = [{ tool: "bot", args: { action: "balance" } }, 402];
+  expect(await chat.say(msg("سکه‌هام"))).toMatchObject({ status: "failed", acted: true, tools: ["bot:ok"] });
+  expect(calls.find((c) => c.path === "POST /action")!.body).toEqual({ name: "balance", args: {} });
+});
+
+test("a message id works as a source, with the media of its file", async () => {
+  const { lib } = await make();
+  expect((await lib.read("m55", 4, 4))!.text).toBe("کامل");
+  expect(await lib.task("m55")).toEqual({ type: "transcribe", uid: "job1" });
+  expect(await lib.read("m56", 0, 9)).toBeNull();
+});
+
+test("a file is removed only after the user's tap, once, and the agent hears of it", async () => {
+  const { chat, shelf } = await make();
+  model = [{ tool: "library_edit", args: { action: "remove", ids: ["s1"] } }, "پرسیدم", "خب"];
+  await chat.say(msg("حذفش کن"));
+  const removed = () => calls.filter((c) => c.path === "DELETE /engine/library/sources/s1").length;
+  expect(removed()).toBe(0);
+  const id = calls.find((c) => c.path === "POST /send")!.body.question;
+  expect(await shelf.answer(id, true)).toContain("برداشته شد");
+  await shelf.answer(id, true);
+  expect(removed()).toBe(1);
+  await chat.say(msg("مرسی"));
+  expect(JSON.stringify(asked().at(-1).messages.at(-1))).toContain("removed");
+  await expect((shelf as any).edit({ action: "remove", ids: ["m55"] })).rejects.toThrow("only files");
+});
+
+test("a removal that failed is said to have failed", async () => {
+  const { shelf } = await make();
+  removeStatus = 500;
+  await (shelf as any).edit({ action: "remove", ids: ["s1"] });
+  expect(await shelf.answer(calls.find((c) => c.path === "POST /send")!.body.question, true)).toContain("نشد");
+});

@@ -20,6 +20,8 @@ const FORMATS = ["chat", "pdf", "docx", "markdown"] as const;
 type Format = (typeof FORMATS)[number];
 const LANGUAGES: Record<string, string> = { fa: "Persian", en: "English", ar: "Arabic", tr: "Turkish", de: "German", fr: "French", es: "Spanish", ru: "Russian" };
 
+/** The bot's name of each kind, so its result gets the right buttons. */
+const ACTION: Partial<Record<Kind, string>> = { summary: "summarize", notes: "structure", translation: "translate", minutes: "minutes", quiz: "quiz", outline: "outline", highlights: "highlights" };
 const EXT: Record<string, string> = { markdown: "md", voice: "mp3", audio: "mp3", subtitles: "srt", subtitled_video: "mp4", highlight_clip: "mp4" };
 const CHAT_CHARS = 8_000; // longer text goes out as a PDF
 const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
@@ -31,15 +33,18 @@ const PAID_ONCE = new Set<Kind>(["voice", "subtitled_video", "highlight_clip"]);
 
 export interface Job {
   id: string; at: string; key: string; textKey: string; trace: string; kind: Kind; format: Format; language?: string;
-  source: string; title: string; name: string; task?: TaskRef; replyTo?: number;
+  source: string; title: string; name: string; task?: TaskRef; replyTo?: string;
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
-  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; reused?: boolean; amount?: number;
+  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; message?: string; reused?: boolean; amount?: number;
 }
 interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
+/** A text that is a result: the bot keeps it, with its buttons. */
+export interface Shown { title: string; action?: string; task?: string }
+/** Each call returns the id of the message it sent. */
 export interface Delivery {
-  text(markdown: string, replyTo?: number): Promise<void>;
-  file(bytes: Uint8Array, name: string, kind: "document" | "audio" | "video", caption: string, replyTo?: number): Promise<void>;
-  confirm(question: string, jobId: string, replyTo?: number): Promise<void>;
+  text(markdown: string, replyTo?: string, result?: Shown): Promise<string>;
+  file(bytes: Uint8Array, name: string, kind: "document" | "voice" | "video", caption: string, replyTo?: string): Promise<string>;
+  confirm(question: string, jobId: string, replyTo?: string): Promise<string>;
 }
 
 const REASONS: Record<string, string> = {
@@ -58,9 +63,9 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { trace: string; replyTo?: number; lastAnswer: string } = { trace: "", lastAnswer: "" };
+  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string } = { trace: "", lastAnswer: "" };
 
-  constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit | null, private out: Delivery, private retryMs = 1_000) {}
+  constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit, private out: Delivery, private retryMs = 1_000) {}
 
   private get file() { return `${this.dir}/${this.actor}.jobs.json`; }
   private made(id: string) { return `${this.dir}/${this.actor}.out/${id}.bin`; }
@@ -99,6 +104,10 @@ export class Outputs {
     return j ? { source: { id, title: `${label(j.kind)}: ${j.title}`, kind: "output", date: j.at, state: "text_ready" }, text: await Bun.file(this.textFile(id)).text() } : null;
   }
 
+  /** True for a message this agent delivered itself. */
+  sent(message: string): boolean { return this.jobs.some((j) => j.message === message); }
+  busy(): boolean { return this.running > 0 || this.waiting.length > 0; }
+
   /** What finished since the last turn, for the next user message. Call told() once the agent has answered. */
   news(): { text: string; ids: string[] } {
     const fresh = this.jobs.filter((j) => !j.told && ["done", "failed", "declined"].includes(j.state));
@@ -119,12 +128,12 @@ export class Outputs {
       parameters: {
         type: "object",
         properties: {
-          source: { type: "string", description: "File id, output id, or last_answer (your previous reply)" },
+          source: { type: "string", description: "File id, output id, last_answer (your previous reply) or this_message (text the user pasted now)" },
           kind: { type: "string", enum: KINDS, description: "as_is = the text unchanged (full transcript, or only a format change)" },
           format: { type: "string", enum: FORMATS, description: "For text kinds, only if the user named one" },
           language: { type: "string", enum: Object.keys(LANGUAGES), description: "Only if the user named one" },
           text: { type: "string", description: "Instead of source: new Markdown you write for a file" },
-          title: { type: "string", description: "With text or last_answer" },
+          title: { type: "string", description: "With text, last_answer or this_message" },
           again: { type: "boolean", description: "Only if the user wants it remade" },
         },
         required: ["kind"],
@@ -146,9 +155,9 @@ export class Outputs {
   }
 
   private async ask(a: Ask): Promise<object> {
-    if (!this.engines) throw new Error("making outputs is not connected on this server; tell the user");
-    const own = a.text?.trim() || (a.source === "last_answer" ? this.turn.lastAnswer : "");
-    if (!own && (!a.source || a.source === "last_answer")) throw new Error("give a source id or text");
+    const said: Record<string, string | undefined> = { last_answer: this.turn.lastAnswer, this_message: this.turn.text };
+    const own = a.text?.trim() || (a.source && said[a.source]) || "";
+    if (!own && (!a.source || a.source in said)) throw new Error("give a source id or text");
     let source = a.source ?? "", title = a.title?.trim() || "متن", minutes: number | undefined, text = own;
     let task: TaskRef | undefined;
     if (own) source = `text:${Bun.hash(own).toString(36)}`;
@@ -255,10 +264,10 @@ export class Outputs {
       if (!text) throw new EngineError("no_text");
       j.submitted = true;
       await this.save();
-      j.engineTask = await this.engines!.startText(WRITTEN[kind][0], text, LANGUAGES[j.language ?? ""] ?? "auto", j.task?.uid, j.trace);
+      j.engineTask = await this.engines.startText(WRITTEN[kind][0], text, LANGUAGES[j.language ?? ""] ?? "auto", j.task?.uid, j.trace);
       await this.save();
     }
-    const r = await this.engines!.waitText(j.engineTask, j.trace);
+    const r = await this.engines.waitText(j.engineTask, j.trace);
     j.amount = (j.amount ?? 0) + r.amount;
     return r.text;
   }
@@ -273,11 +282,11 @@ export class Outputs {
     if (j.format === "chat" && text.length > CHAT_CHARS) j.format = "pdf";
     if (j.format === "chat") return null;
     if (j.format === "markdown") return { bytes: new TextEncoder().encode(text), amount: 0 };
-    return this.engines!.document(text, j.title, j.format, j.trace);
+    return this.engines.document(text, j.title, j.format, j.trace);
   }
 
   private async makeMedia(j: Job): Promise<EngineFile> {
-    const e = this.engines!, task = j.task!;
+    const e = this.engines, task = j.task!;
     let made: EngineFile;
     if (j.kind === "voice") made = await e.speech(await Bun.file(this.textFile(j.id)).text(), j.trace, `${this.dir}/${this.actor}.out/voice`);
     else if (j.kind === "subtitles") made = await e.subtitles(task, j.language, j.trace);
@@ -297,14 +306,15 @@ export class Outputs {
 
   private async send(j: Job, made: EngineFile | null): Promise<void> {
     const caption = `${label(j.kind)}: ${j.title}`;
-    const go = async () => made
-      ? this.out.file(made.bytes, `${j.name}.${EXT[j.kind] ?? EXT[j.format] ?? j.format}`, j.kind === "voice" || j.kind === "audio" ? "audio" : EXT[j.kind] === "mp4" ? "video" : "document", caption, j.replyTo)
-      : this.out.text(`**${caption}**\n\n${await Bun.file(this.textFile(j.id)).text()}`, j.replyTo);
-    await this.deliver(go);
+    await this.deliver(async () => {
+      j.message = made
+        ? await this.out.file(made.bytes, `${j.name}.${EXT[j.kind] ?? EXT[j.format] ?? j.format}`, j.kind === "voice" ? "voice" : EXT[j.kind] === "mp4" ? "video" : "document", caption, j.replyTo)
+        : await this.out.text(await Bun.file(this.textFile(j.id)).text(), j.replyTo, { title: j.name, action: ACTION[j.kind], task: j.task?.uid });
+    });
   }
-  private async deliver(go: () => Promise<void>): Promise<void> {
+  private async deliver(go: () => Promise<unknown>): Promise<void> {
     for (let i = 0; ; i++) {
-      try { return await go(); } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(this.retryMs * 4 ** i); }
+      try { await go(); return; } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(this.retryMs * 4 ** i); }
     }
   }
 
@@ -320,7 +330,7 @@ export class Outputs {
   /** Counts and kinds only: no title, no text. */
   private log(j: Job, started: number) {
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: "telegram-dev", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
+      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: "bot", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
       language: j.language, status: j.state === "done" ? "ok" : "failed", reason: j.reason, reused: !!j.reused, engine_task: j.engineTask, amount: j.amount ?? 0, ms: Date.now() - started, since_request_ms: Date.now() - Date.parse(j.at),
     }));
   }

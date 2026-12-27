@@ -37,7 +37,8 @@ export function cutPoint(messages: AgentMessage[], above = COMPACT_ABOVE, keep =
   return cut;
 }
 
-export interface Saved { summary: string; messages: AgentMessage[] }
+/** `at`: when the last turn ended. */
+export interface Saved { summary: string; messages: AgentMessage[]; at?: string }
 
 export class SessionStore {
   constructor(private dir: string, private key: string) {}

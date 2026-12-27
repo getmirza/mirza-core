@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 
-/** Mirza's engines (ai-toolkit) called with one user's own API key: it can only act for, and charge, that user. */
+/** Mirza's engines, reached through the bot, which adds its key and the user of the grant. */
 export class EngineError extends Error {
   constructor(public code: string, public status = 0) { super(code); }
 }
@@ -9,20 +9,19 @@ const POLL_MS = 1_500;
 const TEXT_WAIT_MS = 30 * 60_000;
 const VIDEO_WAIT_MS = 45 * 60_000; // the engine cuts one video at a time, so a request may also wait its turn
 const PART_CHARS = 1_500; // one speech request, as in mirza-bot listen.py
-const MEDIA_TRIES = [0, 500, 1_000, 2_000, 3_000]; // a new file can answer 404 for a moment
 
 export interface TaskRef { type: "transcribe" | "youtube"; uid: string }
 export interface EngineFile { bytes: Uint8Array; amount: number }
 
 export class Toolkit {
-  constructor(private base: string, private media: string, private key: string) {}
+  constructor(private base: string, private auth: () => Record<string, string>) {}
 
   private async call(method: string, path: string, trace: string, body?: object, ms = 60_000): Promise<any> {
     let res: Response;
     try {
-      res = await fetch(this.base + path, {
+      res = await fetch(`${this.base}/engine${path}`, {
         method, signal: AbortSignal.timeout(ms), timeout: false, // Bun stops at 5 minutes otherwise
-        headers: { "x-api-key": this.key, "x-trace-id": trace, "content-type": "application/json" },
+        headers: { ...this.auth(), "x-trace-id": trace, "content-type": "application/json" },
         ...(body ? { body: JSON.stringify(body) } : {}),
       } as RequestInit);
     } catch (e) { throw new EngineError((e as Error).name === "TimeoutError" ? "timeout" : "unreachable"); }
@@ -64,9 +63,7 @@ export class Toolkit {
   async document(markdown: string, title: string, format: "pdf" | "docx", trace: string): Promise<EngineFile> {
     const source = await this.call("POST", "/artifacts", trace, { format: "markdown", content: markdown, title });
     const made = await this.call("POST", "/convert", trace, { artifact_id: source.uid, target_format: format }, 180_000);
-    const id = String(made.storage_uri ?? "").replace(/^media:/, "");
-    if (!id) throw new EngineError("no_file");
-    return { bytes: await this.fetchFile(`${this.media}/f/${id}?signed_url=true`), amount: 0 };
+    return { bytes: await this.fetchFile(made.file), amount: 0 };
   }
 
   async subtitles(task: TaskRef, language: string | undefined, trace: string): Promise<EngineFile> {
@@ -76,19 +73,19 @@ export class Toolkit {
 
   async audio(task: TaskRef, trace: string): Promise<EngineFile> {
     const d = await this.call("POST", "/audio-exports", trace, { task_type: task.type, task_uid: task.uid }, 900_000);
-    return { bytes: await this.fetchFile(d.url), amount: 0 };
+    return { bytes: await this.fetchFile(d.file), amount: 0 };
   }
 
   async subtitledVideo(task: TaskRef, language: string | undefined, trace: string): Promise<EngineFile> {
     const d = await this.call("POST", "/subtitle-videos", trace, { task_uid: task.uid, language }, VIDEO_WAIT_MS);
-    return { bytes: await this.fetchFile(d.url), amount: d.usage_amount ?? 0 };
+    return { bytes: await this.fetchFile(d.file), amount: d.usage_amount ?? 0 };
   }
 
   async clip(task: TaskRef, highlights: string, trace: string): Promise<EngineFile> {
     const moments = momentTimes(highlights);
     if (!moments.length) throw new EngineError("no_moments");
     const d = await this.call("POST", "/highlight-clips", trace, { task_uid: task.uid, moments: moments.slice(0, 60) }, VIDEO_WAIT_MS);
-    return { bytes: await this.fetchFile(d.url), amount: d.usage_amount ?? 0 };
+    return { bytes: await this.fetchFile(d.file), amount: d.usage_amount ?? 0 };
   }
 
   /** Finished parts are kept under `dir` until the whole is done, so asking again pays only for what is missing. */
@@ -128,21 +125,15 @@ export class Toolkit {
     return { bytes: Buffer.concat(made.map((p, i) => (i ? withoutId3(p) : p))), amount };
   }
 
-  /** The key goes to our media service only, never to the storage address it redirects to. */
-  private async fetchFile(url: string): Promise<Uint8Array> {
-    let last = 0;
-    for (const wait of MEDIA_TRIES) {
-      await Bun.sleep(wait);
-      try {
-        let res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(300_000), headers: url.startsWith(`${this.media}/`) ? { "x-api-key": this.key } : {} });
-        for (let hop = 0; hop < 3 && res.status >= 300 && res.status < 400; hop++)
-          res = await fetch(new URL(res.headers.get("location")!, url), { redirect: "manual", signal: AbortSignal.timeout(300_000) });
-        if (res.ok) return new Uint8Array(await res.arrayBuffer());
-        last = res.status;
-        if (last < 500 && last !== 404 && last !== 429) break;
-      } catch { last = 0; }
+  /** `ref` is the bot's signed reference to a file an engine just made. */
+  private async fetchFile(ref?: string): Promise<Uint8Array> {
+    if (!ref) throw new EngineError("no_file");
+    for (let i = 0; ; i++) {
+      const res = await fetch(`${this.base}/file`, { headers: { ...this.auth(), "x-file-ref": ref }, signal: AbortSignal.timeout(300_000) }).catch(() => null);
+      if (res?.ok) return new Uint8Array(await res.arrayBuffer());
+      if (i === 2 || (res && res.status < 500)) throw new EngineError("file_unavailable", res?.status);
+      await Bun.sleep(1_000 * 2 ** i);
     }
-    throw new EngineError("file_unavailable", last);
   }
 }
 

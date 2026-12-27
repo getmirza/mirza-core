@@ -1,16 +1,16 @@
 /**
- * PROTOTYPE ONLY: reads ai-toolkit's collections directly, find() only.
- * Production must go through the library API with an on-behalf user id.
+ * The user's library, read straight from ai-toolkit's collections, find() only:
+ * search needs every text at once, which the library API cannot give yet.
+ * Every query names the user. Changes go through the API (bot.ts).
  */
-import { MongoClient } from "mongodb";
+import type { MongoClient } from "mongodb";
 import { pieces, rank, words, type Library, type Piece, type Source } from "./library.ts";
 import type { SessionStore } from "./session.ts";
 
 const JOBS: Record<string, string> = { transcribe: "TranscribeTask", ocr: "OcrTask", youtube: "YoutubeTranscriptTask", webpage: "WebpageTask" };
 const REFRESH_MS = 60_000;
 
-export async function mongoLibrary(uri: string, userId: string, chatId: string, session: SessionStore): Promise<Library> {
-  const client = await new MongoClient(uri, { readPreference: "secondaryPreferred" }).connect();
+export function mongoLibrary(client: MongoClient, userId: string, platform: string, chatId: string, session: SessionStore): Library {
   const db = client.db("ai-toolkit");
   const bot = client.db("mirza-bot");
   type Task = { type: "transcribe" | "youtube"; uid: string };
@@ -48,14 +48,18 @@ export async function mongoLibrary(uri: string, userId: string, chatId: string, 
     },
     find: async (id) => (await data()).sources.find((s) => s.id === id) ?? null,
     task: async (id) => (await data()).tasks.get(id),
+    byTask: async (uid) => [...(await data()).tasks].find(([, t]) => t.uid === uid)?.[0],
+    refresh: () => { cache = null; },
     history: async (q, n) => {
-      const old = await bot.collection("Message").find({ platform: "telegram", platform_chat_id: chatId }, { projection: { created_at: 1, role: 1, content: 1 } }).sort({ created_at: -1 }).limit(3000).toArray();
+      const old = await bot.collection("Message").find({ platform, platform_chat_id: chatId, user_id: userId }, { projection: { created_at: 1, role: 1, content: 1 } }).sort({ created_at: -1 }).limit(3000).toArray();
       const rows = [
         ...(await session.all()),
         ...old.map((m) => ({ date: new Date(m.created_at).toISOString(), role: String(m.role), text: String(m.content ?? "") })),
       ];
       const terms = words(q);
+      const seen = new Set<string>(); // the bot and the session both keep new messages
       return rows
+        .filter((r) => !seen.has(r.text) && seen.add(r.text))
         .map((r) => ({ r, hits: terms.filter((t) => words(r.text).some((w) => w.startsWith(t))).length }))
         .filter((x) => x.hits)
         .sort((a, b) => b.hits - a.hits || b.r.date.localeCompare(a.r.date))
@@ -63,13 +67,4 @@ export async function mongoLibrary(uri: string, userId: string, chatId: string, 
         .map(({ r }) => ({ ...r, text: r.text.slice(0, 500) }));
     },
   };
-}
-
-export async function ownerOf(uri: string, telegramId: string): Promise<string> {
-  const client = await new MongoClient(uri).connect();
-  try {
-    const u = await client.db("mirza-bot").collection("BotUser").findOne({ platform: "telegram", telegram_user_id: telegramId });
-    if (!u?.usso_user_id) throw new Error("owner has no Mirza account");
-    return u.usso_user_id;
-  } finally { await client.close(); }
 }

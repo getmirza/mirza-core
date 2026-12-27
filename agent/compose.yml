@@ -1,0 +1,22 @@
+# The agent behind the Mirza bot. No public port. Secrets: ~/.config/mirza/agent.env (never in git).
+name: mirza-agent
+services:
+  agent:
+    image: mirza-agent:0.3.0
+    build: .
+    env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
+    environment:
+      AGENT_MODEL: openai/gpt-6-luna
+      BOT_URL: http://mirza-bot-app-1:8000/api/bot/v1/agent
+      DATA_DIR: /app/data
+    volumes: [session:/app/data]
+    networks: [mongo-net]
+    restart: unless-stopped
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://localhost:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 30s
+      timeout: 5s
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+volumes: { session: {} }
+networks: { mongo-net: { external: true } }

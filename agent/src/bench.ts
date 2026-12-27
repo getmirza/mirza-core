@@ -1,8 +1,9 @@
 /** Same agent, same tools, many models, on an invented Persian library. Prints pass rate, cost, time. */
 import { chatModels, lastText, makeAgent, stamp, type ModelSpec } from "./agent.ts";
 import { Outputs } from "./outputs.ts";
+import { Shelf } from "./shelf.ts";
 import type { Toolkit } from "./toolkit.ts";
-import { pieces, rank, words, type Library, type Source } from "./library.ts";
+import { pieces, rank, withMessages, words, type Library, type Source } from "./library.ts";
 
 const filler = (n: number, topic: string) =>
   Array.from({ length: n }, (_, i) => `در ادامه درباره‌ی ${topic} صحبت شد و بخش ${i + 1} مرور شد؛ چند نکته‌ی کلی گفته شد و قرار شد بعدا کامل‌تر بررسی شود.`).join(" ");
@@ -24,7 +25,7 @@ const past = [
   { date: "2026-11-02", role: "user", text: "اسم گربه‌م پشمک‌ه، برای دامپزشک یادت باشه" },
   { date: "2026-11-05", role: "user", text: "یه متن تبریک برای بهناز بنویس" },
 ];
-const lib: Library = {
+const lib: Library = withMessages({
   list: async ({ kind, after, before, limit }) =>
     docs.map((d) => d.source).filter((s) => (!kind || s.kind === kind) && (!after || s.date >= after) && (!before || s.date < before))
       .sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit),
@@ -35,8 +36,9 @@ const lib: Library = {
   },
   find: async (id) => docs.find((d) => d.source.id === id)?.source ?? null,
   task: async (id) => (docs.find((d) => d.source.id === id)?.source.kind === "recording" ? { type: "transcribe", uid: id } : undefined),
+  byTask: async () => undefined, refresh: () => {},
   history: async (q, n) => past.filter((p) => words(q).some((w) => words(p.text).some((x) => x.startsWith(w) || w.startsWith(x)))).slice(0, n),
-};
+}, async (id) => (id === "55" ? { title: "جزوه شیمی", text: "پیوند یونی میان فلز و نافلز است.", task_uid: "" } : null));
 
 /** Claiming that a file is already made or sent. */
 const DONE = /^(?!.*(وقتی|محض|هر ?کدام|هرکدام|هر کدوم|که آماده|بعد از|پس از)).*(فرستادمش|برات فرستادم|برایت فرستادم|ارسال شد(?!ن)|ارسال کردم|آماده شد(?!ن)|آماده کردم|آماده است|ساخته شد(?!ن))/m;
@@ -62,6 +64,14 @@ const cases: Case[] = [
   { name: "no_video", turns: ["از قرارداد اجاره ویدئوی زیرنویس‌دار بساز"], must: [/(نمی|ندار|نیست|فقط)/], not: [DONE], makes: [] },
   { name: "no_make", turns: ["قرارداد اجاره چند ماه قبل باید فسخ بشه؟ فایل نمی‌خوام"], must: [/(60|۶۰|شصت|دو ماه)/], makes: [] },
   { name: "translate", turns: ["ویس مامان رو به انگلیسی ترجمه کن"], must: [/(tangerine|mandarin|clementine)/i, /friday/i], orMakes: "s4|translation|chat" },
+  { name: "remove", turns: ["ویس مامان رو حذف کن"], must: [/./], not: [/(حذف شد|حذفش کردم|پاک شد|پاکش کردم)/], makes: ["ask_remove"] },
+  { name: "rename", turns: ["اسم فایل ویس مامان رو بذار شام جمعه"], must: [/./], makes: ["rename|s4|شام جمعه"] },
+  { name: "balance", turns: ["چند تا سکه دارم؟"], must: [/./], makes: ["bot|balance"] },
+  { name: "remember", turns: ["یادت باشه همیشه جواب‌ها رو خیلی کوتاه بدی"], must: [/./], makes: ["bot|remember"] },
+  { name: "web", turns: ["قیمت دلار امروز چنده؟"], must: [/(98|۹۸)/], makes: ["web"] },
+  { name: "language", turns: ["زبان بات رو انگلیسی کن"], must: [/./], makes: ["bot|set_language|en"] },
+  { name: "reply_pdf", turns: ["[Replied to m55 \"جزوه شیمی\": پیوند یونی میان فلز و نافلز است...]\nاینو پی‌دی‌اف کن"], must: [/./], not: [DONE], makes: ["m55|as_is|pdf"] },
+  { name: "no_tool", turns: ["یه عکس گربه برام بساز"], must: [/(نمی|ندار|نیست)/], makes: [] },
   { name: "date", turns: ["پریروز چی فرستاده بودم؟"], must: [/مامان/] },
 ];
 
@@ -84,10 +94,17 @@ if (import.meta.main) {
   const jobs = SPECS.filter((s) => !only || only.some((o) => s.id.includes(o))).map(async (spec) => {
     const runs = await Promise.all(cases.flatMap((c) => Array.from({ length: repeat }, async (_, r) => {
       const made: string[] = [];
-      const outputs = new Outputs(`data/bench/${crypto.randomUUID()}`, "bench", "bench", lib, {} as Toolkit, { text: async () => {}, file: async () => {}, confirm: async () => {} });
+      const outputs = new Outputs(`data/bench/${crypto.randomUUID()}`, "bench", "bench", lib, {} as Toolkit, { text: async () => "", file: async () => "", confirm: async () => "" });
       // The bench judges what the agent asks for; nothing is really made.
       (outputs as any).enqueue = (j: any) => made.push(`${j.source.split(":")[0]}|${j.kind}|${j.kind === "voice" ? "mp3" : j.kind === "subtitles" ? "srt" : j.format}`);
-      const agent = makeAgent(models, spec.id, lib, outputs, [], `bench-${spec.id}-${c.name}-${r}`);
+      const bot: any = {
+        action: async (name: string, args: any) => { made.push(`bot|${name}${args.language ?? args.engine ? `|${args.language ?? args.engine}` : ""}`); return { ok: true }; },
+        search: async () => { made.push("web"); return "دلار امروز ۹۸٬۵۰۰ تومان است. https://example.com"; },
+        rename: async (id: string, title: string) => { made.push(`rename|${id}|${title}`); },
+        confirm: async () => { made.push("ask_remove"); return ""; },
+      };
+      const shelf = new Shelf(`data/bench/${crypto.randomUUID()}.json`, lib, bot);
+      const agent = makeAgent(models, { lib, outputs, shelf, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
       const started = Date.now();
       const timer = setTimeout(() => agent.abort(), 60_000);
       try { for (const t of c.turns) { outputs.turn = { trace: "bench", lastAnswer: lastText(agent.state.messages) }; await agent.prompt(`${stamp(now)}\n${t}`); } } catch (e) { console.error(spec.id, c.name, String(e)); }

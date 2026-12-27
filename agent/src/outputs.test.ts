@@ -3,18 +3,18 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Library } from "./library.ts";
 import { Outputs } from "./outputs.ts";
-import { chunks, toHtml } from "./telegram.ts";
 import { momentTimes, speechParts, Toolkit } from "./toolkit.ts";
 
-/** A stand-in for ai-toolkit, media and storage, on real HTTP. */
+/** A stand-in for the bot's routes to the engines, on real HTTP. */
 let calls: { path: string; key: string | null; body: any }[] = [];
 let quota = false, sendDown = 0, clipStatus = 200, ttsFail = "", ttsN = 0, polls = 0, convertStatus = 200, down = 0;
-const storage = Bun.serve({ port: 0, fetch: (r) => { calls.push({ path: "STORAGE", key: r.headers.get("x-api-key"), body: null }); return new Response("%PDF-fake"); } });
 const server = Bun.serve({
   port: 0,
   async fetch(r) {
     const u = new URL(r.url), body: any = r.method === "POST" ? await r.json() : null;
-    calls.push({ path: `${r.method} ${u.pathname}`, key: r.headers.get("x-api-key"), body });
+    if (u.pathname === "/file") return r.headers.get("x-file-ref") === "ref1" ? new Response("%PDF-fake") : new Response(null, { status: 404 });
+    u.pathname = u.pathname.replace(/^\/engine/, "");
+    calls.push({ path: `${r.method} ${u.pathname}`, key: r.headers.get("authorization"), body });
     if (u.pathname === "/promptic") return Response.json({ uid: "t1", task_status: "processing" }, { status: 201 });
     if (u.pathname === "/promptic/t1") {
       if (down-- > 0) return Response.json({}, { status: 503 });
@@ -22,35 +22,34 @@ const server = Bun.serve({
       return Response.json(++polls < 2 ? { task_status: "processing" } : { task_status: "completed", result: "# خلاصه\n- نکته (0:10 – 0:28)", usage_amount: 2 });
     }
     if (u.pathname === "/artifacts") return Response.json({ uid: "a1" });
-    if (u.pathname === "/convert") return Response.json(convertStatus === 200 ? { storage_uri: "media:m1" } : { error_code: "boom" }, { status: convertStatus });
-    if (u.pathname === "/f/m1") return Response.redirect(storage.url.href, 307);
+    if (u.pathname === "/convert") return Response.json(convertStatus === 200 ? { file: "ref1" } : { error_code: "boom" }, { status: convertStatus });
     if (u.pathname === "/subtitle-exports") return Response.json({ content: "1\n00:00", usage_amount: 0 });
     if (u.pathname === "/text-to-speech") return Response.json({ uid: body.text.includes(ttsFail || "\0") ? "bad" : `v${++ttsN}` });
     if (u.pathname === "/text-to-speech/bad/result") return Response.json({ status: "error" });
     if (u.pathname.endsWith("/result")) return Response.json({ status: "completed", audio_base64: btoa("mp3;") });
     if (u.pathname.startsWith("/text-to-speech/")) return Response.json({ usage_amount: 1 });
     if (u.pathname === "/highlight-clips" && clipStatus !== 200) return Response.json({ error_code: "rate_limited" }, { status: clipStatus });
-    if (u.pathname === "/highlight-clips") return Response.json({ url: storage.url.href, usage_amount: 5 });
+    if (u.pathname === "/highlight-clips") return Response.json({ file: "ref1", usage_amount: 5 });
     return Response.json({ error_code: "nope" }, { status: 404 });
   },
 });
-afterAll(() => { server.stop(true); storage.stop(true); });
+afterAll(() => { server.stop(true); });
 
 const base = server.url.href.replace(/\/$/, "");
 const src = (id: string, kind = "recording") => ({ id, title: `فایل ${id}`, kind, date: "2026-12-24", state: "text_ready" });
 const lib: Library = {
-  list: async () => [], search: async () => [], history: async () => [],
+  list: async () => [], search: async () => [], history: async () => [], byTask: async () => undefined, refresh: () => {},
   read: async (id) => (id === "s1" || id === "d1" ? { source: src(id), text: "متن جلسه", total: 8 } : null),
   find: async (id) => (id === "s1" || id === "d1" ? src(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
 };
 let sent: string[] = [], dir = "";
 const out = {
-  text: async (t: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); },
-  file: async (b: Uint8Array, name: string, kind: string) => { sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); },
-  confirm: async (_q: string, id: string) => { sent.push(`confirm:${id}`); },
+  text: async (t: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); return "901"; },
+  file: async (b: Uint8Array, name: string, kind: string) => { sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); return "902"; },
+  confirm: async (_q: string, id: string) => { sent.push(`confirm:${id}`); return "903"; },
 };
-const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, base, "user-key"), out, 1); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: 7 }; return o; };
+const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, () => ({ authorization: "Bearer grant" })), out, 1); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: "7" }; return o; };
 const count = (p: string) => calls.filter((c) => c.path === p).length;
 beforeEach(async () => { calls = []; sent = []; quota = false; sendDown = 0; clipStatus = 200; ttsFail = ""; ttsN = 0; polls = 0; convertStatus = 200; down = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
 
@@ -74,14 +73,18 @@ test("a written output is made once, delivered, then reused for another format w
   expect(count("POST /promptic")).toBe(2);
 }, 20_000);
 
-test("the user's key reaches our services but not the storage address", async () => {
+test("engines are called with the grant, and the bot is told what the result is", async () => {
   const o = await make();
   await o.request({ source: "last_answer", kind: "as_is", format: "docx", title: "دعوت" });
   await o.idle();
   expect(calls.find((c) => c.path === "POST /artifacts")!.body.content).toBe("پاسخ قبلی");
-  expect(calls.filter((c) => c.path !== "STORAGE").every((c) => c.key === "user-key")).toBe(true);
-  expect(calls.find((c) => c.path === "STORAGE")!.key).toBeNull();
-});
+  expect(calls.every((c) => c.key === "Bearer grant")).toBe(true);
+  expect(o.sent("902")).toBe(true);
+  o.turn.text = "متن بلندی که کاربر چسباند";
+  await o.request({ source: "this_message", kind: "summary" });
+  await o.idle();
+  expect(calls.find((c) => c.path === "POST /promptic")!.body.input_variables.content).toBe("متن بلندی که کاربر چسباند");
+}, 20_000);
 
 test("text the agent wrote can go to an engine", async () => {
   const o = await make();
@@ -172,7 +175,7 @@ test("outputs asked for at the same moment stay apart, and twins are made once",
   const r: any[] = await Promise.all([o.request({ text: "الف", kind: "as_is" }), o.request({ text: "ب", kind: "as_is" }), o.request({ source: "s1", kind: "summary" }), o.request({ source: "s1", kind: "summary" })]);
   await o.idle();
   expect(r.map((x) => x.id)).toEqual(["o1", "o2", "o3", "o3"]);
-  expect(sent.filter((s) => s.endsWith("\nالف") || s.endsWith("\nب"))).toHaveLength(2);
+  expect(sent.filter((s) => s === "text:الف" || s === "text:ب")).toHaveLength(2);
   expect(count("POST /promptic")).toBe(1);
 }, 20_000);
 
@@ -215,11 +218,8 @@ test("a finished file caught by a restart is sent, not made again", async () => 
   expect(calls).toEqual([]);
 });
 
-test("long text is split without losing words, and markup is escaped", () => {
+test("long text is split for speech without losing words", () => {
   const text = `${"کلمه ".repeat(900)}\nدوم`;
-  expect(chunks(text, 1_000).every((c) => c.length <= 1_000)).toBe(true);
-  expect(chunks(text, 1_000).join(" ").split(/\s+/).filter(Boolean)).toHaveLength(901);
   expect(speechParts(text, 1_000).join(" ").split(/\s+/).filter(Boolean)).toHaveLength(901);
-  expect(toHtml("# a < b\n- **x**")).toBe("<b>a &lt; b</b>\n• <b>x</b>");
   expect(momentTimes("- الف (1:02:03)\nبی‌زمان")).toEqual([{ start: 3723, end: null }]);
 });
