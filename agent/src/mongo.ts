@@ -13,7 +13,8 @@ export async function mongoLibrary(uri: string, userId: string, chatId: string, 
   const client = await new MongoClient(uri, { readPreference: "secondaryPreferred" }).connect();
   const db = client.db("ai-toolkit");
   const bot = client.db("mirza-bot");
-  let cache: { at: number; sources: Source[]; texts: Map<string, string>; index: Piece[] } | null = null;
+  type Task = { type: "transcribe" | "youtube"; uid: string };
+  let cache: { at: number; sources: Source[]; tasks: Map<string, Task>; texts: Map<string, string>; index: Piece[] } | null = null;
 
   const build = async () => {
     const rows = await db.collection("library_sources").find({ user_id: userId, is_deleted: { $ne: true } }).sort({ created_at: -1 }).toArray();
@@ -29,7 +30,9 @@ export async function mongoLibrary(uri: string, userId: string, chatId: string, 
       ...(r.duration_ms ? { minutes: Math.round(r.duration_ms / 60_000) } : {}),
       state: texts.has(r.uid) ? "text_ready" : r.state === "text_ready" ? "no_text" : r.state,
     }));
-    return { at: Date.now(), sources, texts, index: sources.flatMap((s) => (texts.has(s.id) ? pieces(s, texts.get(s.id)!) : [])) };
+    const tasks = new Map<string, Task>();
+    for (const r of rows) for (const t of r.task_refs ?? []) if (t.kind === "transcribe" || t.kind === "youtube") tasks.set(r.uid, { type: t.kind, uid: t.uid });
+    return { at: Date.now(), sources, tasks, texts, index: sources.flatMap((s) => (texts.has(s.id) ? pieces(s, texts.get(s.id)!) : [])) };
   };
   const data = async () => (cache && Date.now() - cache.at < REFRESH_MS ? cache : (cache = await build()));
 
@@ -43,6 +46,8 @@ export async function mongoLibrary(uri: string, userId: string, chatId: string, 
       const text = d.texts.get(id);
       return source && text !== undefined ? { source, text: text.slice(offset, offset + chars), total: text.length } : null;
     },
+    find: async (id) => (await data()).sources.find((s) => s.id === id) ?? null,
+    task: async (id) => (await data()).tasks.get(id),
     history: async (q, n) => {
       const old = await bot.collection("Message").find({ platform: "telegram", platform_chat_id: chatId }, { projection: { created_at: 1, role: 1, content: 1 } }).sort({ created_at: -1 }).limit(3000).toArray();
       const rows = [

@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Library } from "./library.ts";
+import type { Outputs } from "./outputs.ts";
 
 const str = (description: string) => ({ type: "string", description });
 const text = (value: unknown) => ({
@@ -17,8 +18,8 @@ export function withPersianDate<T extends { date: string }>(row: T): T & { persi
   return { ...row, persian_date: `${part.weekday} ${part.day} ${part.month} ${part.year}` };
 }
 
-/** Read-only tools. Short descriptions on purpose: they are sent on every request. */
-export function libraryTools(lib: Library): AgentTool<any>[] {
+/** Short descriptions on purpose: they are sent on every request. */
+export function agentTools(lib: Library, outputs: Outputs): AgentTool<any>[] {
   return [
     {
       name: "library_list",
@@ -27,12 +28,12 @@ export function libraryTools(lib: Library): AgentTool<any>[] {
       parameters: {
         type: "object",
         properties: {
-          kind: { type: "string", enum: ["recording", "document", "link"] },
+          kind: { type: "string", enum: ["recording", "document", "link", "output"], description: "output = things you made" },
           after: str("ISO date, inclusive"),
           before: str("ISO date, exclusive"),
         },
       },
-      execute: async (_id, a: any) => text((await lib.list({ ...a, limit: 15 })).map(withPersianDate)),
+      execute: async (_id, a: any) => text((a.kind === "output" ? outputs.list(15) : await lib.list({ ...a, limit: 15 })).map(withPersianDate)),
     },
     {
       name: "library_search",
@@ -44,16 +45,18 @@ export function libraryTools(lib: Library): AgentTool<any>[] {
     {
       name: "library_read",
       label: "read",
-      description: "Read one file's text from an offset. Needed before summarizing or translating a file.",
+      description: "Read the text of a file or output from an offset.",
       parameters: {
         type: "object",
-        properties: { id: str("File id from list or search"), offset: { type: "integer", minimum: 0 } },
+        properties: { id: str("File or output id"), offset: { type: "integer", minimum: 0 } },
         required: ["id"],
       },
       execute: async (_id, a: any) => {
-        const page = await lib.read(a.id, a.offset ?? 0, 12_000);
+        const at = a.offset ?? 0;
+        const made = await outputs.read(a.id);
+        const page = made ? { source: made.source, text: made.text.slice(at, at + 12_000), total: made.text.length } : await lib.read(a.id, at, 12_000);
         if (!page) throw new Error("no file with this id");
-        const end = (a.offset ?? 0) + page.text.length;
+        const end = at + page.text.length;
         return text({ ...page, source: withPersianDate(page.source), next_offset: end < page.total ? end : null });
       },
     },
@@ -64,5 +67,6 @@ export function libraryTools(lib: Library): AgentTool<any>[] {
       parameters: { type: "object", properties: { query: str("Key words") }, required: ["query"] },
       execute: async (_id, a: any) => text((await lib.history(a.query, 8)).map(withPersianDate)),
     },
+    outputs.tool(),
   ];
 }

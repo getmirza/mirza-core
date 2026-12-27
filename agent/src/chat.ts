@@ -1,35 +1,37 @@
 /** One user turn: load the session, run the agent, compact when long, record what happened. */
 import { chatModels, lastText, makeAgent, stamp } from "./agent.ts";
 import type { Library } from "./library.ts";
+import type { Outputs } from "./outputs.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const TURN_TIMEOUT_MS = 90_000;
 
 export interface Turn { text: string; status: "ok" | "failed" }
 
 export class Chat {
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private models: ReturnType<typeof chatModels>, private model: string, private lib: Library, private store: SessionStore, private actor: string) {}
+  constructor(private models: ReturnType<typeof chatModels>, private model: string, private lib: Library, private outputs: Outputs, private store: SessionStore, private actor: string) {}
 
   /** Messages of one user run one after another, so the session never forks. */
-  say(text: string): Promise<Turn> {
-    const run = this.queue.then(() => this.turn(text));
+  say(text: string, messageId?: number): Promise<Turn> {
+    const run = this.queue.then(() => this.turn(text, messageId));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async turn(text: string): Promise<Turn> {
+  private async turn(text: string, messageId?: number): Promise<Turn> {
     const started = Date.now();
     const trace = crypto.randomUUID();
     const saved = await this.store.load();
     await this.store.append("user", text);
     const head: any[] = saved.summary ? [{ role: "user", content: `[Summary of the earlier chat]\n${saved.summary}`, timestamp: 0 }] : [];
-    const agent = makeAgent(this.models, this.model, this.lib, [...head, ...saved.messages], this.actor);
+    this.outputs.turn = { trace, replyTo: messageId, lastAnswer: lastText(saved.messages) };
+    const agent = makeAgent(this.models, this.model, this.lib, this.outputs, [...head, ...saved.messages], this.actor);
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${this.outputs.news()}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     const fresh: any[] = agent.state.messages.slice(before);
     const reply = lastText(fresh);

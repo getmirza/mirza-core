@@ -18,6 +18,10 @@ export interface Library {
   list(opts: { kind?: string; after?: string; before?: string; limit: number }): Promise<Source[]>;
   search(query: string, limit: number): Promise<Passage[]>;
   read(id: string, offset: number, chars: number): Promise<{ source: Source; text: string; total: number } | null>;
+  /** One file's facts, also when it has no text. */
+  find(id: string): Promise<Source | null>;
+  /** The engine task that holds the file's sound and timings, for subtitles, audio and video. */
+  task(id: string): Promise<{ type: "transcribe" | "youtube"; uid: string } | undefined>;
   history(query: string, limit: number): Promise<{ date: string; role: string; text: string }[]>;
 }
 
