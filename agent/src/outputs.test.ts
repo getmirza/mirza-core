@@ -125,6 +125,25 @@ test("heavy work waits for the button; no means nothing is made", async () => {
   expect(o.news().text).toContain("declined");
 }, 20_000);
 
+test("asked again from the other place, the output and its buttons go there", async () => {
+  const to: string[] = [], app = `app${"a".repeat(32)}`;
+  const o = new Outputs(dir, "u", "t", lib, new Toolkit(base, () => ({ authorization: "Bearer grant" })), {
+    text: async (_t, r) => { to.push(`text>${r}`); return "1"; }, file: async (_b, _n, _k, _c, r) => { to.push(`file>${r}`); return "2"; }, confirm: async (_q, id, r) => { to.push(`${id}>${r}`); return "3"; },
+  }, 1);
+  await o.open();
+  o.turn = { trace: "tr", lastAnswer: "", replyTo: "7" };
+  await o.request({ source: "s1", kind: "highlight_clip" });
+  o.turn = { trace: "tr2", lastAnswer: "", replyTo: app };
+  await o.request({ source: "s1", kind: "highlight_clip" });
+  await o.request({ source: "s1", kind: "highlight_clip" }); // the same place: not asked twice
+  expect(to).toEqual(["o1>7", `o1>${app}`]);
+  const said = await o.answer("o1", true);
+  expect(await o.answer("o1", false)).toBe(said); // the first answer got lost: the same outcome, nothing done twice
+  await o.idle();
+  expect(to.slice(2)).toEqual([`file>${app}`]);
+  expect(count("POST /highlight-clips")).toBe(1);
+}, 20_000);
+
 test("failures reach the user with the reason", async () => {
   quota = true;
   const o = await make();

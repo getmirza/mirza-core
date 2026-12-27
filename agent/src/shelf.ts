@@ -7,10 +7,11 @@ import { withPersianDate } from "./tools.ts";
 
 const MAX_REMOVE = 20;
 const CONFIRM_MS = 60 * 60_000;
-interface Removal { id: string; at: string; files: { id: string; title: string; day?: string }[]; memory?: boolean; state: "asked" | "removed" | "failed" | "declined"; told: boolean }
+interface Removal { id: string; at: string; files: { id: string; title: string; day?: string }[]; memory?: boolean; state: "asked" | "removed" | "failed" | "declined"; told: boolean; said?: string }
 
 export class Shelf {
   private asked: Removal[] = [];
+  private answering = new Map<string, Promise<string>>();
   replyTo?: string;
   constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">, private madeFrom: (id: string) => string | undefined = () => undefined) {}
 
@@ -66,9 +67,16 @@ export class Shelf {
     return "waiting: the user was just asked with yes/no buttons; do not ask again and do not say it is removed";
   }
 
-  async answer(id: string, yes: boolean): Promise<string> {
+  /** A second tap (the first answer was slow or got lost) removes nothing: it gets what came of the first. */
+  answer(id: string, yes: boolean): Promise<string> {
+    const run = this.answering.get(id) ?? this.decide(id, yes).finally(() => this.answering.delete(id));
+    this.answering.set(id, run);
+    return run;
+  }
+
+  private async decide(id: string, yes: boolean): Promise<string> {
     const ask = this.asked.find((x) => x.id === id);
-    if (!ask || ask.state !== "asked") return "این درخواست قبلا جواب گرفته است.";
+    if (!ask || ask.state !== "asked") return ask?.said ?? "این درخواست قبلا جواب گرفته است.";
     const old = Date.now() - Date.parse(ask.at) > CONFIRM_MS, lines = (files: Removal["files"]) => files.map((f) => `• ${f.title}`).join("\n");
     let left: Removal["files"] = [];
     ask.state = yes && !old ? "removed" : "declined"; // set first: a second tap must do nothing
@@ -78,11 +86,12 @@ export class Shelf {
       if (done.some((d) => d.status === "rejected")) ask.state = "failed";
       this.lib.refresh();
     }
+    ask.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو."
+      : !yes ? "باشد، دست نزدم."
+      : ask.memory ? (ask.state === "failed" ? "نشد. کمی بعد دوباره بگو." : "فراموش کردم.")
+      : ask.state === "failed" ? `این‌ها برداشته نشد؛ کمی بعد دوباره بگو:\n${lines(left)}` : `از کتابخانه برداشته شد:\n${lines(ask.files)}`;
     await this.save();
-    if (old) return "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو.";
-    if (!yes) return "باشد، دست نزدم.";
-    if (ask.memory) return ask.state === "failed" ? "نشد. کمی بعد دوباره بگو." : "فراموش کردم.";
-    return ask.state === "failed" ? `این‌ها برداشته نشد؛ کمی بعد دوباره بگو:\n${lines(left)}` : `از کتابخانه برداشته شد:\n${lines(ask.files)}`;
+    return ask.said;
   }
 
   /** What the user's taps did since the last turn. */

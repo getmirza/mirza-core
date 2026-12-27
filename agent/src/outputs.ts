@@ -36,7 +36,7 @@ export interface Job {
   id: string; at: string; key: string; textKey: string; trace: string; kind: Kind; format: Format; language?: string;
   source: string; title: string; name: string; task?: TaskRef; replyTo?: string;
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
-  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; message?: string; reused?: boolean; amount?: number;
+  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; message?: string; reused?: boolean; amount?: number; said?: string;
 }
 interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
 /** A text that is a result: the bot keeps it, with its buttons. */
@@ -195,7 +195,15 @@ export class Outputs {
     const format: Format = kind in MEDIA ? "markdown" : a.format ?? renamed ?? (long ? "pdf" : "chat");
     const key = `${textKey}|${format}`;
     const active = this.jobs.find((j) => j.key === key && ["confirm", "queued", "working", "sending"].includes(j.state) && !this.expired(j));
-    if (active) return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };
+    if (active) {
+      // Asked again from the other place (app or messenger): it goes where it was asked last, and so do its buttons.
+      if (isApp(active.replyTo) !== isApp(this.turn.replyTo)) {
+        active.replyTo = this.turn.replyTo;
+        await this.save();
+        if (active.state === "confirm") await this.out.confirm(this.question(active), active.id, active.replyTo);
+      }
+      return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };
+    }
     if (this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state)).length >= MAX_WAITING) throw new Error("too many outputs are being made; tell the user to wait for them");
 
     if ((this.turn.started ?? 0) >= MAX_PER_MESSAGE) throw new Error(`at most ${MAX_PER_MESSAGE} outputs per message; tell the user which ones are left`);
@@ -225,7 +233,7 @@ export class Outputs {
     this.jobs.push(job);
     await this.save();
     if (ask) {
-      try { await this.out.confirm(`«${label(kind)}» از «${title}» ساخته شود؟ کار سنگینی است و از سکه‌هایت کم می‌شود.`, id, job.replyTo); }
+      try { await this.out.confirm(this.question(job), id, job.replyTo); }
       catch { job.state = "failed"; job.reason = "send_failed"; await this.save(); throw new Error("could not ask the user"); }
       return { id, status: "waiting: the user was just asked with yes/no buttons; do not ask again" };
     }
@@ -233,19 +241,19 @@ export class Outputs {
     return { id, status: "started; it is sent by itself when ready. Tell the user in a few words, do not say it is done" };
   }
 
+  private question(j: Job) { return `«${label(j.kind)}» از «${j.title}» ساخته شود؟ کار سنگینی است و از سکه‌هایت کم می‌شود.`; }
   private expired(j: Job) { return j.state === "confirm" && Date.now() - Date.parse(j.at) > CONFIRM_MS; }
 
-  /** The user's tap. Returns the text that replaces the question. */
+  /** The user's tap. Returns the text that replaces the question; a second tap (the first answer got lost) gets the same text and does nothing. */
   async answer(id: string, yes: boolean): Promise<string> {
     const j = this.jobs.find((x) => x.id === id);
-    if (!j || j.state !== "confirm") return "این درخواست قبلا جواب گرفته است.";
-    const old = this.expired(j);
-    j.state = yes && !old ? "queued" : "declined";
+    if (!j || j.state !== "confirm") return j?.said ?? "این درخواست قبلا جواب گرفته است.";
+    const old = this.expired(j), go = yes && !old;
+    j.state = go ? "queued" : "declined";
+    j.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو." : go ? `در حال ساخت «${label(j.kind)}»؛ آماده که شد همین‌جا می‌فرستم.` : "باشد، نساختم.";
     await this.save();
-    if (old) return "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو.";
-    if (!yes) return "باشد، نساختم.";
-    this.enqueue(j);
-    return `در حال ساخت «${label(j.kind)}»؛ آماده که شد همین‌جا می‌فرستم.`;
+    if (go) this.enqueue(j);
+    return j.said;
   }
 
   // --- the work

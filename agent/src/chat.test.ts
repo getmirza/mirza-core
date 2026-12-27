@@ -110,7 +110,7 @@ test("a file is removed only after the user's tap, once, and the agent hears of 
   expect(removed()).toBe(0);
   const id = calls.find((c) => c.path === "POST /send")!.body.question;
   expect(await shelf.answer(id, true)).toContain("برداشته شد");
-  await shelf.answer(id, true);
+  expect(await shelf.answer(id, true)).toContain("برداشته شد"); // a second tap: the same outcome, and below only one removal
   expect(removed()).toBe(1);
   await chat.say(msg("مرسی"));
   expect(JSON.stringify(asked().at(-1).messages.at(-1))).toContain("removed");
