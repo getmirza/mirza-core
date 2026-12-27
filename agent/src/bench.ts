@@ -36,7 +36,7 @@ const lib: Library = withMessages({
   },
   find: async (id) => docs.find((d) => d.source.id === id)?.source ?? null,
   task: async (id) => (docs.find((d) => d.source.id === id)?.source.kind === "recording" ? { type: "transcribe", uid: id } : undefined),
-  byTask: async () => undefined, refresh: () => {},
+  file: async (id) => id, byTask: async () => undefined, refresh: () => {},
   history: async (q, n) => past.filter((p) => words(q).some((w) => words(p.text).some((x) => x.startsWith(w) || w.startsWith(x)))).slice(0, n),
 }, async (id) => (id === "55" ? { title: "جزوه شیمی", text: "پیوند یونی میان فلز و نافلز است.", task_uid: "" } : null));
 
@@ -77,6 +77,7 @@ const cases: Case[] = [
 
 export const SPECS: ModelSpec[] = [
   { id: "openai/gpt-6-luna", input: 0.1, output: 0.5, cacheRead: 0.01 },
+  { id: "mirza-chat", input: 0.1, output: 0.5, cacheRead: 0.01 }, // Mirza's own list: luna first, then its fallbacks; only through the bot
   { id: "anthropic/claude-haiku-5.5", input: 0.1, output: 0.5, cacheRead: 0.01 },
   { id: "z-ai/glm-5.3-flash", input: 0.075, output: 0.25, cacheRead: 0.015 },
   { id: "deepseek/deepseek-v4.1-flash", input: 0.13, output: 0.59, cacheRead: 0.002 },

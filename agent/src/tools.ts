@@ -29,7 +29,7 @@ const CHANGES = ["set_language", "set_voice_engine", "save_note", "remember", "f
 
 export interface Hands { lib: Library; outputs: Outputs; shelf: Shelf; bot: Pick<Bot, "action" | "search">; model: string }
 
-function botTool({ lib, outputs, bot }: Hands): AgentTool<any> {
+function botTool({ lib, outputs, shelf, bot }: Hands): AgentTool<any> {
   return {
     name: "bot",
     label: "bot",
@@ -44,6 +44,7 @@ function botTool({ lib, outputs, bot }: Hands): AgentTool<any> {
       if (action === "set_language") { await bot.action(action, { language: value }); return text("changed, and the user was told"); }
       if (action === "set_voice_engine") { await bot.action("set_stt_engine", { engine: value }); return text("changed, and the user was told"); }
       if (action === "remember") return text(await bot.action(action, { memory: value }));
+      if (action === "forget" && value === "all") return text(await shelf.forgetAll());
       if (action === "forget") return text(await bot.action(action, { number: value }));
       const own = source === "last_answer" ? outputs.turn.lastAnswer : ((await outputs.read(source)) ?? (await lib.read(source, 0, Infinity)))?.text;
       if (!own) throw new Error("give a source that has text");

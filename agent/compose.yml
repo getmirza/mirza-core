@@ -6,7 +6,7 @@ services:
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:
-      AGENT_MODEL: openai/gpt-6-luna
+      AGENT_MODEL: mirza-chat
       BOT_URL: http://mirza-bot-app-1:8000/api/bot/v1/agent
       DATA_DIR: /app/data
     volumes: [session:/app/data]

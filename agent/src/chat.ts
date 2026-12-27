@@ -6,6 +6,7 @@ import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
 export const VERSION = "0.3.0";
 const TURN_TIMEOUT_MS = 90_000;
+const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
 
 /** One message from the bot. `reply` is what the user answered to, `recent` what the chat last received. */
@@ -34,7 +35,8 @@ export class Chat {
   /** Messages of one user run one after another, so the session never forks. */
   say(m: Message): Promise<Turn> {
     const run = this.queue.then(() => this.turn(m));
-    this.queue = run.catch(() => undefined);
+    // The answer goes out first. A failed summary only means the next turn tries again.
+    this.queue = run.then(() => this.tidy()).catch(() => undefined);
     return run;
   }
 
@@ -65,9 +67,12 @@ export class Chat {
     clearTimeout(timer);
     const fresh: any[] = agent.state.messages.slice(before);
     const reply = lastText(fresh);
-    failure ??= agent.state.errorMessage ?? (reply ? undefined : "empty_reply");
+    // No words after a screen or a button is fine: the user already has the answer.
+    const shown = fresh.some((m) => m.role === "toolResult" && !m.isError && !READ_ONLY.has(m.toolName));
+    failure ??= agent.state.errorMessage ?? (reply || shown ? undefined : "empty_reply");
     const tools: string[] = fresh.filter((m) => m.role === "toolResult").map((m) => `${m.toolName}:${m.isError ? "error" : "ok"}`);
-    const acted = fresh.some((m) => m.role === "toolResult" && !m.isError && !READ_ONLY.has(m.toolName));
+    // Also after an error: a tool that failed half-way may have sent or started something.
+    const acted = fresh.some((m) => m.role === "toolResult" && !READ_ONLY.has(m.toolName));
     const reason = failure && reasonCode(failure);
     const replies = fresh.filter((m) => m.role === "assistant");
     const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
@@ -79,19 +84,23 @@ export class Chat {
       input: sum((u) => u.input), cached: sum((u) => u.cacheRead), cache_write: sum((u) => u.cacheWrite), output: sum((u) => u.output), usd: +sum((u) => u.cost.total).toFixed(6),
     }));
     if (failure) return { text: "", status: "failed", acted, reason, tools };
-    await outputs.told(news.ids);
-    await changed.seen();
-    await this.store.append("assistant", reply);
-    const all = trimOldTools([...saved.messages, ...fresh]);
-    // The answer is ready: a failed summary only means the next turn tries again.
-    const kept = await this.compact(saved.summary, all).catch(() => ({ summary: saved.summary, messages: all }));
-    await this.store.save({ ...kept, at: new Date().toISOString() });
+    try {
+      await outputs.told(news.ids);
+      await changed.seen();
+      if (reply) await this.store.append("assistant", reply);
+      await this.store.save({ summary: saved.summary, messages: trimOldTools([...saved.messages, ...fresh]), at: new Date().toISOString() });
+    } catch (e) {
+      // The user still gets this answer; only the memory of it is lost.
+      console.error(JSON.stringify({ at: new Date().toISOString(), event: "agent.save_failed", trace, actor: this.actor, version: VERSION, reason: (e as any).code ?? (e as Error).name }));
+    }
     return { text: reply, status: "ok", acted, tools };
   }
 
-  private async compact(summary: string, messages: any[]) {
+  /** Turn the oldest part of a long session into a summary. */
+  private async tidy(): Promise<void> {
+    const saved = await this.store.load(), { summary, messages } = saved as { summary: string; messages: any[] };
     const cut = cutPoint(messages);
-    if (cut === null) return { summary, messages };
+    if (cut === null) return;
     const old = messages.slice(0, cut)
       .filter((m) => m.role === "user" || m.role === "assistant")
       .map((m) => `${m.role}: ${typeof m.content === "string" ? m.content : lastText([m]) || m.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("")}`)
@@ -100,10 +109,10 @@ export class Chat {
     const res = await this.models.completeSimple(model, {
       systemPrompt: "Update the running summary of a chat between a user and the assistant Mirza. Keep: facts and preferences the user stated, decisions, open requests, and names and ids of files discussed. Drop small talk. At most 250 words, in the chat's language. Answer with the summary only.",
       messages: [{ role: "user", content: `Summary so far:\n${summary || "(none)"}\n\nNew messages:\n${old}`, timestamp: Date.now() }],
-    }, { reasoning: "low", apiKey: this.key() });
+    }, { reasoning: "low", apiKey: this.key(), signal: AbortSignal.timeout(COMPACT_TIMEOUT_MS) });
     const next = lastText([res as any]);
     const ok = res.stopReason === "stop" && next.length > 0;
     console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.compact", actor: this.actor, version: VERSION, status: ok ? "ok" : "failed", dropped: cut, usd: res.usage.cost.total }));
-    return ok ? { summary: next, messages: messages.slice(cut) } : { summary, messages };
+    if (ok) await this.store.save({ ...saved, summary: next, messages: messages.slice(cut) });
   }
 }

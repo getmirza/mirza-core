@@ -28,6 +28,7 @@ const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
 const CONFIRM_MS = 60 * 60_000;
 const MAX_WAITING = 12;
 const PARALLEL = 3;
+const MAX_PER_MESSAGE = 5; // a file or a loop must not spend the user's coins on its own
 /** Work that may be charged again if repeated: after a restart the user is told instead. */
 const PAID_ONCE = new Set<Kind>(["voice", "subtitled_video", "highlight_clip"]);
 
@@ -63,7 +64,7 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string } = { trace: "", lastAnswer: "" };
+  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number } = { trace: "", lastAnswer: "" };
 
   constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit, private out: Delivery, private retryMs = 1_000) {}
 
@@ -185,6 +186,18 @@ export class Outputs {
     const active = this.jobs.find((j) => j.key === key && ["confirm", "queued", "working", "sending"].includes(j.state) && !this.expired(j));
     if (active) return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };
     if (this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state)).length >= MAX_WAITING) throw new Error("too many outputs are being made; tell the user to wait for them");
+
+    if ((this.turn.started ?? 0) >= MAX_PER_MESSAGE) throw new Error(`at most ${MAX_PER_MESSAGE} outputs per message; tell the user which ones are left`);
+    this.turn.started = (this.turn.started ?? 0) + 1;
+
+    // Made and paid for, only not delivered: send that one.
+    const unsent = a.again ? undefined : this.jobs.findLast((j) => j.key === key && j.state === "failed" && j.reason === "send_failed");
+    if (unsent && (await Bun.file(this.made(unsent.id)).exists())) {
+      Object.assign(unsent, { state: "queued", reason: undefined, told: false, at: new Date().toISOString(), trace: this.turn.trace, replyTo: this.turn.replyTo });
+      await this.save();
+      this.enqueue(unsent);
+      return { id: unsent.id, status: "it was ready; being sent now" };
+    }
 
     const id = `o${this.jobs.length + 1}`;
     const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && kind in WRITTEN); // also when only its delivery failed: it is paid for
@@ -321,7 +334,8 @@ export class Outputs {
   private async fail(j: Job, reason: string, started: number): Promise<void> {
     j.state = "failed";
     j.reason = reason;
-    await this.save();
+    await this.save().catch(() => undefined);
+    if (reason !== "send_failed") await rm(this.made(j.id), { force: true });
     this.log(j, started);
     // If Telegram is down too, news() tells the agent, which tells the user in the next turn.
     await this.deliver(() => this.out.text(`«${label(j.kind)}» از «${j.title}» ${reason === "send_failed" ? "ساخته شد ولی فرستاده نشد؛ دوباره بگو تا بفرستم." : `ساخته نشد. ${REASONS[reason] ?? "مشکل از سمت ما بود؛ کمی بعد دوباره بگو."}`}`, j.replyTo)).catch(() => undefined);

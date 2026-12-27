@@ -60,6 +60,8 @@ export class Bot implements Delivery {
       model, messages: [{ role: "user", content: `Search the web, then answer in at most 200 words with the facts and the source links.\n\n${question}` }],
     }, {}, 60_000);
     const piece = JSON.parse((await res.text()).split("\n")[0]!.slice(6));
-    return piece.choices[0].delta.content;
+    const found = piece.choices[0].delta.content;
+    if (!found) throw new Error("the search gave no answer");
+    return found;
   }
 }

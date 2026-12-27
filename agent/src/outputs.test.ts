@@ -38,7 +38,7 @@ afterAll(() => { server.stop(true); });
 const base = server.url.href.replace(/\/$/, "");
 const src = (id: string, kind = "recording") => ({ id, title: `فایل ${id}`, kind, date: "2026-12-24", state: "text_ready" });
 const lib: Library = {
-  list: async () => [], search: async () => [], history: async () => [], byTask: async () => undefined, refresh: () => {},
+  list: async () => [], search: async () => [], history: async () => [], file: async (id) => id, byTask: async () => undefined, refresh: () => {},
   read: async (id) => (id === "s1" || id === "d1" ? { source: src(id), text: "متن جلسه", total: 8 } : null),
   find: async (id) => (id === "s1" || id === "d1" ? src(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
@@ -46,7 +46,7 @@ const lib: Library = {
 let sent: string[] = [], dir = "";
 const out = {
   text: async (t: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); return "901"; },
-  file: async (b: Uint8Array, name: string, kind: string) => { sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); return "902"; },
+  file: async (b: Uint8Array, name: string, kind: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); return "902"; },
   confirm: async (_q: string, id: string) => { sent.push(`confirm:${id}`); return "903"; },
 };
 const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, () => ({ authorization: "Bearer grant" })), out, 1); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: "7" }; return o; };
@@ -222,4 +222,26 @@ test("long text is split for speech without losing words", () => {
   const text = `${"کلمه ".repeat(900)}\nدوم`;
   expect(speechParts(text, 1_000).join(" ").split(/\s+/).filter(Boolean)).toHaveLength(901);
   expect(momentTimes("- الف (1:02:03)\nبی‌زمان")).toEqual([{ start: 3723, end: null }]);
+});
+
+test("a made file that was not delivered is sent the next time, not made and paid again", async () => {
+  sendDown = 6;
+  const o = await make();
+  await o.request({ source: "s1", kind: "subtitles" });
+  await o.idle();
+  const made = count("POST /subtitle-exports");
+  sendDown = 0;
+  await o.request({ source: "s1", kind: "subtitles" });
+  await o.idle();
+  expect(count("POST /subtitle-exports")).toBe(made);
+  expect(sent).toHaveLength(1);
+}, 20_000);
+
+test("one message cannot start more than five outputs", async () => {
+  const o = await make();
+  for (let i = 0; i < 5; i++) await o.request({ text: `متن ${i}`, kind: "as_is" });
+  await expect(o.request({ text: "ششم", kind: "as_is" })).rejects.toThrow("at most 5");
+  o.turn = { trace: "t2", lastAnswer: "" };
+  await o.request({ text: "ششم", kind: "as_is" });
+  await o.idle();
 });

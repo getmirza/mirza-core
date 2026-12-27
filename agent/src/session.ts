@@ -2,7 +2,7 @@
  * One endless session per user. Everything is kept on disk; the model sees a
  * short summary, the recent turns, and can search the rest (chat_history).
  */
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, rename } from "node:fs/promises";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 /** Rough and high on purpose: about 3 characters of Persian per token. */
@@ -21,6 +21,13 @@ export function trimOldTools(messages: AgentMessage[]): AgentMessage[] {
     return text.length <= TOOL_KEEP_CHARS ? m : { ...m, content: [{ type: "text", text: `${text.slice(0, TOOL_KEEP_CHARS)}… [cut; call the tool again if needed]` }] };
   });
 }
+
+/** Write a file as one step, so a crash leaves the old one and never half of it. Texts of users: owner only. */
+export async function writeWhole(file: string, value: unknown): Promise<void> {
+  await Bun.write(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
+  await rename(`${file}.tmp`, file);
+}
+
 
 /** Where to cut: the start of a user turn, so no tool call loses its result. null = no need. */
 export function cutPoint(messages: AgentMessage[], above = COMPACT_ABOVE, keep = KEEP): number | null {
@@ -51,8 +58,7 @@ export class SessionStore {
   }
   async save(s: Saved): Promise<void> {
     await mkdir(this.dir, { recursive: true });
-    await Bun.write(`${this.state}.tmp`, JSON.stringify(s));
-    await (await import("node:fs/promises")).rename(`${this.state}.tmp`, this.state);
+    await writeWhole(this.state, s);
   }
   /** The full record of the talk, never cut. */
   async append(role: string, text: string): Promise<void> {

@@ -48,6 +48,7 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
     },
     find: async (id) => (await data()).sources.find((s) => s.id === id) ?? null,
     task: async (id) => (await data()).tasks.get(id),
+    file: async (id) => id,
     byTask: async (uid) => [...(await data()).tasks].find(([, t]) => t.uid === uid)?.[0],
     refresh: () => { cache = null; },
     history: async (q, n) => {

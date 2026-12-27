@@ -9,7 +9,7 @@ import { Chat, VERSION, type Message } from "./chat.ts";
 import { withMessages } from "./library.ts";
 import { mongoLibrary } from "./mongo.ts";
 import { Outputs } from "./outputs.ts";
-import { SessionStore } from "./session.ts";
+import { SessionStore, writeWhole } from "./session.ts";
 import { Shelf } from "./shelf.ts";
 import { Toolkit } from "./toolkit.ts";
 
@@ -18,8 +18,8 @@ const need = (k: string) => process.env[k] || (() => { throw new Error(`${k} is 
 const key = Buffer.from(`Bearer ${need("AGENT_CORE_KEY")}`);
 const botUrl = need("BOT_URL");
 const dir = process.env.DATA_DIR ?? "data";
-const model = process.env.AGENT_MODEL ?? "openai/gpt-6-luna";
-const mongo = await new MongoClient(need("MONGO_URI"), { readPreference: "secondaryPreferred" }).connect();
+const model = process.env.AGENT_MODEL ?? "mirza-chat";
+const mongo = await new MongoClient(need("MONGO_URI"), { readPreference: "primaryPreferred" }).connect();
 const models = chatModels(`${botUrl}/llm`, "UNUSED", SPECS); // each call carries the user's grant as its key
 
 /** One private chat of one user. */
@@ -41,7 +41,7 @@ async function open(who: Who, grant: string): Promise<Person> {
 /** The grant is kept, so a job cut by a restart can still be finished and delivered. */
 async function person(who: Who, grant?: string): Promise<Person> {
   const actor = actorOf(who), file = `${dir}/${actor}.user.json`;
-  if (grant) await Bun.write(file, JSON.stringify({ user_id: who.user_id, platform: who.platform, chat_id: who.chat_id, grant }), { mode: 0o600 });
+  if (grant) await writeWhole(file, { user_id: who.user_id, platform: who.platform, chat_id: who.chat_id, grant });
   else grant = (await Bun.file(file).json()).grant as string;
   let p = people.get(actor);
   if (!p) {
@@ -63,8 +63,8 @@ async function turn(b: Who & Message & { grant: string }, trace?: string): Promi
   try { return await p.chat.say({ ...b, trace }); } finally { p.turns--; p.used = Date.now(); }
 }
 
-async function answer(b: Who & { id: string; yes: boolean }): Promise<object> {
-  const p = await person(b);
+async function answer(b: Who & { id: string; yes: boolean; grant: string }): Promise<object> {
+  const p = await person(b, b.grant);
   return { text: await (b.id.startsWith("d") ? p.shelf : p.outputs).answer(b.id, b.yes) };
 }
 
@@ -100,7 +100,9 @@ log("agent.start", { model, port: server.port });
 // Finish what a restart cut off.
 for (const f of await readdir(dir)) {
   if (!f.endsWith(".user.json")) continue;
-  const jobs = Bun.file(`${dir}/${f.replace(".user.json", ".jobs.json")}`);
-  if ((await jobs.exists()) && (await jobs.json()).some((j: any) => ["queued", "working", "sending"].includes(j.state)))
-    await person(await Bun.file(`${dir}/${f}`).json()).catch((e) => log("agent.resume_failed", { reason: (e as Error).name }));
+  try {
+    const jobs = Bun.file(`${dir}/${f.replace(".user.json", ".jobs.json")}`);
+    if ((await jobs.exists()) && (await jobs.json()).some((j: any) => ["queued", "working", "sending"].includes(j.state)))
+      await person(await Bun.file(`${dir}/${f}`).json());
+  } catch (e) { log("agent.resume_failed", { reason: (e as Error).name }); } // one user's bad file stops nobody else
 }

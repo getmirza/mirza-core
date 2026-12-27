@@ -41,7 +41,7 @@ const base: Library = {
   list: async () => [file("s1")], search: async () => [], history: async () => [],
   read: async () => null, find: async (id) => (id === "s1" ? file("s1") : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
-  byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
+  file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
 };
 let dir = "";
 beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
@@ -86,6 +86,13 @@ test("a failure after a tool acted is never answered twice", async () => {
   expect(calls.find((c) => c.path === "POST /action")!.body).toEqual({ name: "balance", args: {} });
 });
 
+test("a screen shown without words is an answer, not a failure", async () => {
+  const { chat } = await make();
+  model = [{ tool: "bot", args: { action: "balance" } }, "", "بعدی"];
+  expect(await chat.say(msg("سکه‌هام"))).toMatchObject({ status: "ok", text: "", acted: true });
+  expect((await chat.say(msg("خب"))).text).toBe("بعدی");
+});
+
 test("a message id works as a source, with the media of its file", async () => {
   const { lib } = await make();
   expect((await lib.read("m55", 4, 4))!.text).toBe("کامل");
@@ -105,7 +112,10 @@ test("a file is removed only after the user's tap, once, and the agent hears of 
   expect(removed()).toBe(1);
   await chat.say(msg("مرسی"));
   expect(JSON.stringify(asked().at(-1).messages.at(-1))).toContain("removed");
-  await expect((shelf as any).edit({ action: "remove", ids: ["m55"] })).rejects.toThrow("only files");
+  // A reply to a message of the file means the file; a plain message is not one.
+  await (shelf as any).edit({ action: "remove", ids: ["m55"] });
+  expect(calls.at(-1)!.body.text).toContain("۱۴۰۵");
+  await expect((shelf as any).edit({ action: "remove", ids: ["m56"] })).rejects.toThrow("only files");
 });
 
 test("a removal that failed is said to have failed", async () => {
@@ -113,4 +123,33 @@ test("a removal that failed is said to have failed", async () => {
   removeStatus = 500;
   await (shelf as any).edit({ action: "remove", ids: ["s1"] });
   expect(await shelf.answer(calls.find((c) => c.path === "POST /send")!.body.question, true)).toContain("نشد");
+});
+
+test("forgetting everything waits for the user's tap", async () => {
+  const { chat, shelf } = await make();
+  model = [{ tool: "bot", args: { action: "forget", value: "all" } }, "پرسیدم"];
+  await chat.say(msg("همه را فراموش کن"));
+  const forgot = () => calls.filter((c) => c.path === "POST /action").map((c) => c.body);
+  expect(forgot()).toEqual([]);
+  expect(await shelf.answer(calls.find((c) => c.path === "POST /send")!.body.question, true)).toBe("فراموش کردم.");
+  expect(forgot()).toEqual([{ name: "forget", args: { number: "all" } }]);
+});
+
+test("a full disk or a broken file does not take the answer away", async () => {
+  const { chat, shelf } = await make();
+  (chat as any).store.save = async () => { throw new Error("ENOSPC"); };
+  model = ["باشه"];
+  expect(await chat.say(msg("سلام"))).toMatchObject({ status: "ok", text: "باشه" });
+  await Bun.write(`${dir}/r.json`, '[{"id": "d');
+  await shelf.open();
+  expect(shelf.news().text).toBe("");
+});
+
+test("a long session is summarized after the answer, before the next message", async () => {
+  const { chat } = await make();
+  await new SessionStore(dir, "u").save({ summary: "", messages: Array.from({ length: 12 }, (_, i) => ({ role: "user", content: `${i} ${"کلمه ".repeat(700)}`, timestamp: 1 })) as any });
+  model = ["باشه", "خلاصه‌ی قبلی", "بعدی"];
+  expect((await chat.say(msg("سلام"))).text).toBe("باشه");
+  await chat.say(msg("ادامه"));
+  expect(JSON.stringify(asked()[2].messages)).toContain("خلاصه‌ی قبلی");
 });

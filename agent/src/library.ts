@@ -22,6 +22,8 @@ export interface Library {
   find(id: string): Promise<Source | null>;
   /** The engine task that holds the file's sound and timings, for subtitles, audio and video. */
   task(id: string): Promise<{ type: "transcribe" | "youtube"; uid: string } | undefined>;
+  /** The library file behind any id: a message (m12) leads to the file it shows. */
+  file(id: string): Promise<string | undefined>;
   /** The file an engine task belongs to. */
   byTask(uid: string): Promise<string | undefined>;
   /** Forget what is cached: the library changed. */
@@ -33,18 +35,16 @@ export interface Library {
 export function withMessages(lib: Library, message: (id: string) => Promise<{ title: string; text: string; task_uid: string } | null>): Library {
   const get = async (id: string) => (/^m\w+$/.test(id) ? await message(id.slice(1)) : null);
   const source = (id: string, title: string): Source => ({ id, title: title || "پیام", kind: "message", date: new Date().toISOString(), state: "text_ready" });
+  const file = async (id: string) => { const m = await get(id); return m ? (m.task_uid ? lib.byTask(m.task_uid) : undefined) : id; };
   return {
     ...lib,
+    file,
     find: async (id) => { const m = await get(id); return m ? source(id, m.title) : lib.find(id); },
     read: async (id, offset, chars) => {
       const m = await get(id);
       return m ? { source: source(id, m.title), text: m.text.slice(offset, offset + chars), total: m.text.length } : lib.read(id, offset, chars);
     },
-    task: async (id) => {
-      const m = await get(id);
-      const file = m?.task_uid ? await lib.byTask(m.task_uid) : m ? undefined : id;
-      return file ? lib.task(file) : undefined;
-    },
+    task: async (id) => { const f = await file(id); return f ? lib.task(f) : undefined; },
   };
 }
 
