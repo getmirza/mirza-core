@@ -16,6 +16,8 @@ const TOOL_KEEP_CHARS = 300;
 export function trimOldTools(messages: AgentMessage[]): AgentMessage[] {
   const lastUser = messages.findLastIndex((m: any) => m.role === "user");
   return messages.map((m: any, i) => {
+    // What the user is after stands in the prompt; here it would outlive its removal.
+    if (m.role === "toolResult" && m.toolName === "wants") return { ...m, content: [{ type: "text", text: "done" }] };
     if (i >= lastUser || m.role !== "toolResult") return m;
     const text = m.content.map((c: any) => c.text ?? "").join("");
     return text.length <= TOOL_KEEP_CHARS ? m : { ...m, content: [{ type: "text", text: `${text.slice(0, TOOL_KEEP_CHARS)}… [cut; call the tool again if needed]` }] };

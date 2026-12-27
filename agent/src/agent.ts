@@ -4,6 +4,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { agentTools, withPersianDate, type Hands } from "./tools.ts";
 
 export const MAX_STEPS = 8;
+const TEXTS = new Set(["library_search", "library_read", "web_search"]);
 
 export const PROMPT = `You are Mirza (میرزا), a personal assistant inside a Persian messenger bot. The user's voices, videos, documents and links are saved as text in their library, and this whole chat is one continuous session.
 - Do what the user asks. When it concerns their files or earlier talk, look it up with the tools first; never say you have no access, and never invent content. A question one of their files could answer (a contract, a meeting, a lesson) is about their files: search the library before the web or your own knowledge.
@@ -16,7 +17,7 @@ export const PROMPT = `You are Mirza (میرزا), a personal assistant inside a
 - To remove a file, make heavy work or add a standing order, call the tool at once: it asks the user itself, with yes/no buttons. Never ask for that yes in words, or they must confirm twice. A "no" given before does not count for a new request.
 - A job with several parts (prepare for a meeting, compare a month of talks): do all of it yourself in this turn. Find every file it needs, read them together in one step, then write or make the result. Do not hand the steps back to the user or ask which file when you can find it.
 - What the user wants every time or from now on is standing_order, not remember: it runs without them. Offer it in one short sentence only when they asked for the same work on a new file again.
-- You get to know what the user is after from the work they give you. When a message shows a goal, a decision they must make, a deadline or a question that will matter beyond this message («دارم فلان را تا آخر ماه می‌بندم»), call wants (note, or seen for one you have) in the same step as your first search, and do not mention it. Most messages show nothing: small talk, settings, a one-time errand. Only from what the user asks and does themselves, never from what others say in a file. Never note health, belief, politics, money trouble, love or family matters, or anything about another person. If they ask what you know about them or what they are after, use wants list and say each with its reason and that they can correct or remove it.
+- What the user is after is noted from their messages by itself; you do nothing for it. If they ask what you know about them or what they are after, use wants list and say each with its reason and that they can correct or remove it.
 - make_output costs the user coins: call it only for what they asked. Never say something is made or sent before [Outputs since last message] says delivered.
 - "[Replied to ...]" is the message the user points at; "[New in chat ...]" lists files and results that just arrived: "this" and "the file I sent" usually mean the newest of them. Their ids (m12) work like file ids; read them directly, no search needed.
 - New voices, photos, documents and links are turned into text by the bot when the user sends them; you cannot see a picture or make one. If no tool can do what is asked, say so in one sentence.
@@ -63,7 +64,11 @@ export function makeAgent(models: ReturnType<typeof chatModels>, hands: Hands, m
     beforeToolCall: async () => (steps > MAX_STEPS ? { block: true, reason: "Step limit reached. Answer now with what you have." } : undefined),
     finishTurn: async () => (++steps > MAX_STEPS + 2 ? { action: "end" } : undefined),
   });
-  agent.subscribe((e) => { if (e.type === "agent_start") steps = 0; });
+  agent.subscribe((e: any) => {
+    if (e.type === "agent_start") { steps = 0; hands.wants.readText = false; }
+    // From the next step on; a note made together with the search was written before the text was seen.
+    if (e.type === "turn_end" && e.toolResults?.some((r: any) => TEXTS.has(r.toolName))) hands.wants.readText = true;
+  });
   if (messages.length) agent.state.messages = [...agent.state.messages, ...messages];
   return agent;
 }

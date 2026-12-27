@@ -7,6 +7,7 @@ import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
 export const VERSION = "0.6.0";
 const TURN_TIMEOUT_MS = 90_000;
+const LEARN_FROM = 15; // characters: «سلام» and «بله» show nothing
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
 
@@ -48,13 +49,15 @@ export class Chat {
   private async step(tool: string, a: any): Promise<Step> {
     const id: string | undefined = a?.id ?? a?.source ?? a?.ids?.[0];
     const found = id && (/^o\d+$/.test(id) ? (await this.hands.outputs.read(id))?.source : await this.hands.lib.find(id).catch(() => null));
-    const what = found ? found.title : a?.query ?? a?.question ?? a?.title ?? (tool === "wants" ? a?.text : undefined) ?? "";
+    const what = found ? found.title : a?.query ?? a?.question ?? a?.title ?? "";
     return { tool: tool === "make_output" ? `make_${a?.kind}` : tool, about: String(what).slice(0, 120), ...(found && found.kind !== "output" && found.kind !== "message" && { file: found.id }), state: "running" };
   }
 
   /** Messages of one user run one after another, so the session never forks. */
   say(m: Message): Promise<Turn> {
     const run = this.queue.then(() => this.turn(m));
+    // Beside the line, so the next message does not wait for it.
+    run.then((t) => (t.status === "ok" && !m.run ? this.learn(m) : undefined)).catch(() => undefined);
     // The answer goes out first. A failed summary only means the next turn tries again.
     this.queue = run.then(() => this.tidy()).catch(() => undefined);
     return run;
@@ -142,6 +145,19 @@ export class Chat {
       console.error(JSON.stringify({ at: new Date().toISOString(), event: "agent.save_failed", trace, actor: this.actor, version: VERSION, reason: (e as any).code ?? (e as Error).name }));
     }
     return { text: reply, status: "ok", acted, tools, steps, skipped };
+  }
+
+  /** What this message shows about what the user is after. A failure only means it is not noted. */
+  private async learn(m: Message): Promise<void> {
+    if (this.hands.wants.stopped || m.text.trim().length < LEARN_FROM) return;
+    let usd = 0;
+    const result = await this.hands.wants.learn(m.text, async (systemPrompt, content) => {
+      const res = await this.models.completeSimple(this.models.getModel("gateway", this.hands.model)!, { systemPrompt, messages: [{ role: "user", content, timestamp: Date.now() }] }, { reasoning: "low", apiKey: this.key(), signal: AbortSignal.timeout(COMPACT_TIMEOUT_MS) });
+      usd = res.usage.cost.total;
+      return lastText([res as any]);
+    }).catch(() => "failed");
+    // Never the kind of a private matter, and no text.
+    console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.wants", trace: m.trace, actor: this.actor, version: VERSION, result, known: this.hands.wants.list().length, usd }));
   }
 
   /** Turn the oldest part of a long session into a summary. */

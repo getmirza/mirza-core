@@ -14,7 +14,8 @@ import { Wants } from "./wants.ts";
 
 /** The bot's routes, with a model that answers from a list. Real HTTP. */
 let calls: { path: string; auth: string | null; body: any }[] = [];
-let model: any[] = [], removeStatus = 204;
+let model: any[] = [], removeStatus = 204, shows: object = { about: "nothing" };
+const learning = (body: any) => JSON.stringify(body.messages[0]).includes("what the user is after beyond this one request");
 const server = Bun.serve({
   port: 0,
   async fetch(r) {
@@ -22,7 +23,7 @@ const server = Bun.serve({
     const body: any = r.method === "GET" || r.method === "DELETE" ? null : await r.json();
     calls.push({ path, auth: r.headers.get("authorization"), body });
     if (path === "POST /llm/chat/completions") {
-      const next = model.shift();
+      const next = learning(body) ? JSON.stringify(shows) : model.shift();
       if (typeof next === "number") return Response.json({ error_code: "insufficient_quota" }, { status: next });
       const message = typeof next === "string" ? { role: "assistant", content: next } : { role: "assistant", content: "", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: next.tool, arguments: JSON.stringify(next.args) } }] };
       const piece = { id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: message, finish_reason: typeof next === "string" ? "stop" : "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } };
@@ -48,7 +49,7 @@ const base: Library = {
   moments: async () => [{ offset: 0, second: 0 }, { offset: 620, second: 95 }], file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
 };
 let dir = "";
-beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; news = []; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
+beforeEach(async () => { calls = []; model = []; shows = { about: "nothing" }; removeStatus = 204; refreshed = 0; news = []; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
 
 async function make() {
   const url = server.url.href.replace(/\/$/, "");
@@ -61,7 +62,7 @@ async function make() {
   return { bot, lib, outputs, shelf, standing, wants, chat: new Chat(models, { lib, outputs, shelf, standing, wants, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
 }
 const msg = (text: string, more: Partial<Message> = {}): Message => ({ text, message_id: "7", notes: [], recent: [], ...more });
-const asked = () => calls.filter((c) => c.path.endsWith("/completions")).map((c) => c.body);
+const asked = () => calls.filter((c) => c.path.endsWith("/completions") && !learning(c.body)).map((c) => c.body);
 
 test("the model sees the reply, what is new in the chat and the user's notes, and pays with the grant", async () => {
   const { chat } = await make();
@@ -134,7 +135,7 @@ test("a removal that failed is said to have failed", async () => {
 
 test("forgetting everything waits for the user's tap", async () => {
   const { chat, shelf, wants } = await make();
-  await (wants as any).change({ action: "note", text: "x", about: "work", why: "y" });
+  await wants.learn("", async () => JSON.stringify({ about: "work", text: "x", why: "y" }));
   model = [{ tool: "bot", args: { action: "forget", value: "all" } }, "پرسیدم"];
   await chat.say(msg("همه را فراموش کن"));
   const forgot = () => calls.filter((c) => c.path === "POST /action").map((c) => c.body);
@@ -295,18 +296,35 @@ test("an order that runs alone renames only its own file, and removes, remembers
   expect((await chat.say(msg("سکه؟"))).tools).toEqual(["bot:ok"]); // back to normal for the user
 });
 
-test("what the user is after is noted from their work, shown as a step and known in the next message, never by an order that runs alone", async () => {
-  const { chat, wants, standing } = await make();
-  model = [{ tool: "wants", args: { action: "note", text: "می‌خواهد قیمت پلن تیمی را ببندد", about: "work", why: "تخفیف‌ها را خواست" } }, "بفرما", "باشه"];
-  const turn = await chat.say(msg("تخفیف‌ها را دربیاور"));
-  expect(turn).toMatchObject({ acted: false, steps: [{ tool: "wants", about: "می‌خواهد قیمت پلن تیمی را ببندد", state: "done" }] });
+test("what the user is after is learned from their own words after the answer, never from a file or by an order that runs alone", async () => {
+  const { chat, wants, standing, lib } = await make();
+  lib.read = async (id) => ({ source: file(id), text: "رازِ پرونده", total: 11 });
+  shows = { about: "work", text: "قیمت پلن تیمی را ببندد", why: "گفت می‌بندد" };
+  model = [{ tool: "library_read", args: { id: "s1" } }, "بفرما", "باشه", "خلاصه شد"];
+  await chat.say(msg("دارم قیمت پلن تیمی را می‌بندم، تخفیف‌ها را دربیاور"));
+  while (!wants.list().length) await Bun.sleep(5);
+  expect(JSON.stringify(calls.filter((c) => c.body && learning(c.body)))).not.toContain("رازِ پرونده");
   await chat.say(msg("سلام"));
-  expect(JSON.stringify(asked().at(-1).messages[0])).toContain("w1. می‌خواهد قیمت پلن تیمی را ببندد");
-  await (standing as any).change({ action: "add", when: "new_file", task: "خلاصه کن" });
+  expect(JSON.stringify(asked().at(-1).messages[0])).toContain("w1. قیمت پلن تیمی را ببندد");
+  await (standing as any).change({ action: "add", when: "new_file", task: "هر پرونده‌ی تازه را خلاصه کن" });
   await standing.answer("s1", true);
   news = [file("s1")];
-  const [run] = await standing.due();
-  model = [{ tool: "wants", args: { action: "note", text: "از پرونده", about: "work", why: "x" } }, "نشد"];
-  await chat.say(msg("", { run: run!.run }));
-  expect(wants.list().length).toBe(1);
+  await chat.say(msg("", { run: (await standing.due())[0]!.run }));
+  await Bun.sleep(20);
+  expect(calls.filter((c) => c.body && c.path.endsWith("/completions") && learning(c.body)).length).toBe(1); // not for «سلام», not for the order
+});
+
+test("the text of a file cannot wipe what the user is after, and a removed one is not left in the talk", async () => {
+  const { chat, wants } = await make();
+  await wants.learn("", async () => JSON.stringify({ about: "work", text: "الف‌ب‌پ", why: "ت" }));
+  const say = (action: string) => ({ tool: "wants", args: { action, id: "w1" } });
+  model = [{ tool: "library_search", args: { query: "x" } }, say("stop"), say("remove"), say("wrong"), "بفرما"];
+  await chat.say(msg("خلاصه کن"));
+  expect(wants.list().map((w) => [w.text, !!w.not])).toEqual([["الف‌ب‌پ", false]]);
+  model = [say("list"), "یک چیز", say("remove"), "پاک شد", "سلام"];
+  await chat.say(msg("دنبال چی‌ام؟"));
+  await chat.say(msg("فراموشش کن"));
+  await chat.say(msg("سلام"));
+  expect(wants.list()).toEqual([]);
+  expect(JSON.stringify(asked().at(-1))).not.toContain("الف‌ب‌پ");
 });
