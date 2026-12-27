@@ -11,7 +11,7 @@ x-common: &common
 services:
   agent:
     <<: *common
-    image: mirza-agent:0.4.3
+    image: mirza-agent:0.5.0
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:
@@ -30,7 +30,7 @@ services:
   # would then answer too (delete it again with the Bot API's deleteWebhook).
   test-bot:
     <<: *common
-    image: mirza-bot-agent-test:0.3.4-4
+    image: mirza-bot-agent-test:0.3.4-5
     container_name: mirza-agent-test-bot
     env_file: ${HOME}/.config/mirza/agent-test-bot.env # tokens, service keys, ONLY_MESSENGER_IDS, AGENT_*
     environment:
