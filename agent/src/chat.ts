@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.4.1";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -20,6 +20,8 @@ export interface Message {
 export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; reason?: string; tools: string[] }
 
 const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search"]);
+/** Said with every message of the app: once in the prompt was not enough, answers named files in plain text. */
+const APP_NOTE = "[Qalam app] (Write each file you name as [title](file:ID) and each moment as [01:24](file:ID@84), 84 being its second.)\n";
 /** Links to library files work only in the app. */
 const withoutLinks = (s: string) => s.replace(/\[([^\]]*)\]\(file:[^)]*\)/g, "$1");
 const quote = (s: string) => s.replace(/\s+/g, " ").slice(0, 80);
@@ -68,7 +70,7 @@ export class Chat {
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${app ? "[Qalam app]\n" : ""}${news.text}${changed.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${news.text}${changed.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     const fresh: any[] = agent.state.messages.slice(before);
     const reply = app ? lastText(fresh) : withoutLinks(lastText(fresh));
