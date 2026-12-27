@@ -134,7 +134,7 @@ test("a removal that failed is said to have failed", async () => {
 
 test("forgetting everything waits for the user's tap", async () => {
   const { chat, shelf, wants } = await make();
-  await (wants as any).change({ action: "note", text: "x", why: "y" });
+  await (wants as any).change({ action: "note", text: "x", about: "work", why: "y" });
   model = [{ tool: "bot", args: { action: "forget", value: "all" } }, "پرسیدم"];
   await chat.say(msg("همه را فراموش کن"));
   const forgot = () => calls.filter((c) => c.path === "POST /action").map((c) => c.body);
@@ -297,7 +297,7 @@ test("an order that runs alone renames only its own file, and removes, remembers
 
 test("what the user is after is noted from their work, shown as a step and known in the next message, never by an order that runs alone", async () => {
   const { chat, wants, standing } = await make();
-  model = [{ tool: "wants", args: { action: "note", text: "می‌خواهد قیمت پلن تیمی را ببندد", why: "تخفیف‌ها را خواست" } }, "بفرما", "باشه"];
+  model = [{ tool: "wants", args: { action: "note", text: "می‌خواهد قیمت پلن تیمی را ببندد", about: "work", why: "تخفیف‌ها را خواست" } }, "بفرما", "باشه"];
   const turn = await chat.say(msg("تخفیف‌ها را دربیاور"));
   expect(turn).toMatchObject({ acted: false, steps: [{ tool: "wants", about: "می‌خواهد قیمت پلن تیمی را ببندد", state: "done" }] });
   await chat.say(msg("سلام"));
@@ -306,7 +306,7 @@ test("what the user is after is noted from their work, shown as a step and known
   await standing.answer("s1", true);
   news = [file("s1")];
   const [run] = await standing.due();
-  model = [{ tool: "wants", args: { action: "note", text: "از پرونده", why: "x" } }, "نشد"];
+  model = [{ tool: "wants", args: { action: "note", text: "از پرونده", about: "work", why: "x" } }, "نشد"];
   await chat.say(msg("", { run: run!.run }));
   expect(wants.list().length).toBe(1);
 });

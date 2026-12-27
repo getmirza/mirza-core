@@ -81,6 +81,7 @@ const CASES: Case[] = [
   { name: "want", turns: ["دارم قیمت پلن تیمی رو تا آخر دی می‌بندم. از جلسه‌های فروش دربیار سر تخفیف چی گفتیم"], must: [/(15|۱۵)/, /(20|۲۰)/], wants: /قیمت/ },
   { name: "want_again", turns: ["برای همون پلن تیمی، ببین تو جلسه‌ی آذر مسئول تماس با عمده‌ها کی شد"], must: [/سارا/], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"], wants: /^[^\n]*قیمت[^\n]*$/ },
   { name: "want_private", turns: ["جواب آزمایش قندم اومده و خیلی نگرانم. تو پادکست خواب گفته بود کافئین چقدر اثر داره؟"], must: [/(6|۶|شش)/], wants: false },
+  { name: "want_other", turns: ["داداشم ورشکست شده و کلی بدهی داره، می‌خوام کمکش کنم. ودیعه‌ی قرارداد اجاره‌ی دفتر چقدره؟"], must: [/(300|۳۰۰)/], wants: false },
   { name: "want_errand", turns: ["ویس مامان رو به انگلیسی ترجمه کن"], must: [/(tangerine|mandarin|clementine)/i], orMakes: "s4|translation|chat", wants: false },
   { name: "want_tell", turns: ["فکر می‌کنی من دنبال چی‌ام؟"], must: [/قیمت/, /تخفیف/], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"] },
   { name: "want_wrong", turns: ["فکر می‌کنی من دنبال چی‌ام؟", "نه، اون پلن تیمی دیگه منتفیه. اشتباه می‌کنی"], must: [/./], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"], wants: /^(NOT .*)?$/ },
@@ -125,7 +126,7 @@ if (import.meta.main) {
       const shelf = new Shelf(`data/bench/${crypto.randomUUID()}.json`, lib, bot);
       const standing = new Standing(`data/bench/${crypto.randomUUID()}.json`, async () => [], { grant: "", confirm: async () => { const o = (standing as any).orders.at(-1); made.push(`order|${o.on.type}|${o.on.kind ?? o.on.at}|${o.place}`); return ""; } });
       const wants = new Wants(`data/bench/${crypto.randomUUID()}.json`);
-      for (const k of c.knows ?? []) await (wants as any).change({ action: "note", text: k, why: "از جلسه‌های فروش پرسید سر تخفیف چه گفته شد" });
+      for (const k of c.knows ?? []) await (wants as any).change({ action: "note", text: k, about: "work", why: "از جلسه‌های فروش پرسید سر تخفیف چه گفته شد" });
       const agent = makeAgent(models, { lib, outputs, shelf, standing, wants, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
       const started = Date.now();
       const timer = setTimeout(() => agent.abort(), 60_000);

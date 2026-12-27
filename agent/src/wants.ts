@@ -8,6 +8,9 @@ import { writeWhole } from "./session.ts";
 
 const MAX = 15;
 const MAX_CHARS = 200;
+/** The model must say what a want is about, and these are never kept: a rule in the prompt alone was broken once in five. */
+const OPEN = ["work", "study", "project", "interest"];
+const PRIVATE = ["health", "belief", "politics", "money_trouble", "family_or_love", "another_person"];
 const FADE_MS = 60 * 24 * 60 * 60_000; // what nothing pointed to for so long is let go
 
 export interface Want { id: string; text: string; why: string; at: string; last: string; times: number; /** The user said this is wrong: kept, so that it is not concluded again. */ not?: boolean }
@@ -44,7 +47,8 @@ export class Wants {
         properties: {
           action: { type: "string", enum: ["note", "seen", "wrong", "remove", "stop", "start", "list"] },
           id: { type: "string", description: "For seen, wrong and remove" },
-          text: { type: "string", description: "What they try to get done, decide or understand, in one short sentence in their language; not only a subject" },
+          text: { type: "string", description: "The goal behind the request: what they try to get done, decide or understand, in one short sentence in their language. Not a subject only, and not the job they give you now" },
+          about: { type: "string", enum: [...OPEN, ...PRIVATE], description: "With text. What this message is about; if any part of it touches a private matter (a test result, an illness, a debt, a relative), choose that one" },
           why: { type: "string", description: "For note: what they asked or did that shows it, in a few words in their language" },
         },
         required: ["action"],
@@ -54,12 +58,13 @@ export class Wants {
     };
   }
 
-  private async change({ action, id, text, why }: { action: string; id?: string; text?: string; why?: string }): Promise<string> {
+  private async change({ action, id, text, why, about }: { action: string; id?: string; text?: string; why?: string; about?: string }): Promise<string> {
     if (action === "list") return JSON.stringify({ stopped: this.stopped, wants: this.list().map(({ id, text, why, last, times, not }) => ({ id, text, why, last: last.slice(0, 10), times, ...(not && { wrong: true }) })) });
     if (action === "stop") { this.kept = { stopped: true, next: 1, wants: [] }; return this.save("stopped, and all forgotten"); }
     if (action === "start") { delete this.kept.stopped; return this.save("started"); }
     if (this.stopped) return "not kept: the user stopped this";
     const line = (s?: string) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_CHARS);
+    if (["note", "seen"].includes(action) && line(text) && !OPEN.includes(about ?? "")) return "not kept: private matters are never noted; do not mention this";
     const at = new Date(this.now()).toISOString();
     if (action === "note") {
       if (!line(text) || !line(why)) throw new Error("give text and why");
