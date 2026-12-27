@@ -8,6 +8,7 @@ import { withMessages, type Library } from "./library.ts";
 import { Outputs } from "./outputs.ts";
 import { SessionStore } from "./session.ts";
 import { Shelf } from "./shelf.ts";
+import { Standing } from "./standing.ts";
 import { Toolkit } from "./toolkit.ts";
 
 /** The bot's routes, with a model that answers from a list. Real HTTP. */
@@ -38,7 +39,7 @@ const server = Bun.serve({
 afterAll(() => { server.stop(true); });
 
 const file = (id: string) => ({ id, title: `فایل ${id}`, kind: "recording", date: "2026-12-24", state: "text_ready" });
-let refreshed = 0;
+let refreshed = 0, news: ReturnType<typeof file>[] = [];
 const base: Library = {
   list: async () => [file("s1")], search: async () => [], history: async () => [],
   read: async () => null, find: async (id) => (id === "s1" || id === "doc-7" ? file(id) : null),
@@ -46,15 +47,16 @@ const base: Library = {
   moments: async () => [{ offset: 0, second: 0 }, { offset: 620, second: 95 }], file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
 };
 let dir = "";
-beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
+beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; news = []; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
 
 async function make() {
   const url = server.url.href.replace(/\/$/, "");
   const bot = new Bot(url, "grant1"), lib = withMessages(base, (id) => bot.message(id));
   const outputs = new Outputs(dir, "u", "t", lib, new Toolkit(url, bot.auth), bot, 1), shelf = new Shelf(`${dir}/r.json`, lib, bot, (id) => (id === "o1" ? "s1" : undefined));
+  const standing = new Standing(`${dir}/orders.json`, async () => news, bot);
   await outputs.open();
   const models = chatModels(`${url}/llm`, "UNUSED", [{ id: "m", input: 1, output: 1, cacheRead: 1 }]);
-  return { bot, lib, outputs, shelf, chat: new Chat(models, { lib, outputs, shelf, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
+  return { bot, lib, outputs, shelf, standing, chat: new Chat(models, { lib, outputs, shelf, standing, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
 }
 const msg = (text: string, more: Partial<Message> = {}): Message => ({ text, message_id: "7", notes: [], recent: [], ...more });
 const asked = () => calls.filter((c) => c.path.endsWith("/completions")).map((c) => c.body);
@@ -205,4 +207,59 @@ test("removing asked in the app is confirmed in the app, and what is made for it
   await outputs.idle();
   expect(calls.filter((c) => c.path === "POST /send").at(-1)!.body.reply_to).toBe(APP); // it failed here: told in the app
   expect(outputs.making()).toEqual([]);
+});
+
+test("a standing order starts only after the user's tap, then runs once for each new file and shows its steps", async () => {
+  const { chat, standing, lib } = await make();
+  lib.read = async (id) => ({ source: file(id), text: "متن", total: 3 });
+  model = [{ tool: "standing_order", args: { action: "add", when: "new_file", kind: "recording", min_minutes: 5, task: "صورت‌جلسه بساز" } }, "پرسیدم"];
+  await chat.say(msg("هر جلسه را صورت‌جلسه کن", { message_id: APP }));
+  const ask = calls.find((c) => c.path === "POST /send")!.body;
+  expect(ask).toMatchObject({ question: "s1", reply_to: APP });
+  expect(ask.text).toContain("سکه");
+  news = [{ ...file("s1"), date: new Date().toISOString() }];
+  expect(await standing.due()).toEqual([]);
+  await standing.answer("s1", true);
+  const [run, ...more] = await standing.due();
+  expect(more).toEqual([]);
+  expect(run).toMatchObject({ order: "s1", place: "app", grant: "grant1" });
+  model = [{ tool: "make_output", args: { source: "s1", kind: "summary" } }, "ساختم"];
+  const turn = await chat.say(msg("", { message_id: `app${run!.run}`, run: run!.run }));
+  expect(turn).toMatchObject({ status: "ok", text: "ساختم", steps: [{ tool: "make_summary", about: "فایل s1", file: "s1", state: "done" }] });
+  expect(said(2)).toContain("صورت‌جلسه بساز");
+  const paid = asked().length;
+  expect(await chat.say(msg("", { run: run!.run }))).toMatchObject({ text: "", skipped: true }); // sent twice
+  expect(asked().length).toBe(paid);
+  expect(await standing.due()).toEqual([]);
+  expect(standing.list()[0]).toMatchObject({ state: "on", runs: 1, last: { state: "done" } });
+});
+
+test("a file the order does not mean is left alone, and an order cannot make another one", async () => {
+  const { chat, standing } = await make();
+  await (standing as any).change({ action: "add", when: "new_file", task: "فقط جلسه‌های فروش" });
+  await standing.answer("s1", true);
+  news = [file("s1"), file("s2")];
+  const [a, b] = await standing.due();
+  model = ["NOTHING", { tool: "standing_order", args: { action: "add", when: "time", at: "9:00", task: "x" } }, "نشد"];
+  expect(await chat.say(msg("", { run: a!.run }))).toMatchObject({ status: "ok", text: "", skipped: true });
+  expect(await chat.say(msg("", { run: b!.run }))).toMatchObject({ tools: ["standing_order:error"], steps: [{ state: "failed" }] });
+  expect(standing.list().length).toBe(1);
+});
+
+test("without coins an order stops with one notice, and makes up for nothing when it is switched on again", async () => {
+  const { chat, standing } = await make();
+  await (standing as any).change({ action: "add", when: "new_file", task: "خلاصه کن" });
+  await standing.answer("s1", true);
+  news = [file("s1")];
+  const [run] = await standing.due();
+  model = [402];
+  expect(await chat.say(msg("", { run: run!.run }))).toMatchObject({ status: "failed", acted: false, again: false });
+  expect(standing.list()[0]).toMatchObject({ state: "off", why: "no_credit" });
+  news = [file("s1"), file("s2")];
+  expect(await standing.due()).toEqual([]);
+  await Bun.sleep(5);
+  await standing.set("s1", true);
+  expect(Date.parse((standing as any).orders[0].since)).toBeGreaterThan(Date.parse((standing as any).orders[0].at));
+  news = [];
+  expect(await standing.due()).toEqual([]);
 });

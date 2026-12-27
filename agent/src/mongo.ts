@@ -9,6 +9,21 @@ import type { SessionStore } from "./session.ts";
 
 const JOBS: Record<string, string> = { transcribe: "TranscribeTask", ocr: "OcrTask", youtube: "YoutubeTranscriptTask", webpage: "WebpageTask" };
 const REFRESH_MS = 60_000;
+const UNTITLED = "بدون عنوان";
+/** Word, Excel and text files are read inside the bot, so the engine's library never heard of them. */
+const OWN_DOCUMENT = { source_type: "document", mime_type: { $ne: null }, content: { $ne: "" }, "meta_data.task_uid": null };
+
+/** Files that came after a moment, oldest first, without their texts: asked every minute for standing orders. */
+export async function filesSince(client: MongoClient, userId: string, after: Date): Promise<Source[]> {
+  const live = { user_id: userId, created_at: { $gte: after }, is_deleted: { $ne: true } };
+  const rows = await client.db("ai-toolkit").collection("library_sources").find(live, { projection: { uid: 1, title: 1, kind: 1, state: 1, duration_ms: 1, created_at: 1 } }).sort({ created_at: 1 }).toArray();
+  const own = (await Promise.all((process.env.BOT_DBS ?? "mirza-bot").split(",").map((name) => client.db(name).collection("Artifact")
+    .find({ ...live, ...OWN_DOCUMENT }, { projection: { uid: 1, base_name: 1, original_name: 1, created_at: 1 } }).toArray()))).flat();
+  return [
+    ...rows.map((r): Source => ({ id: r.uid, title: r.title || UNTITLED, kind: r.kind, date: new Date(r.created_at).toISOString(), ...(r.duration_ms && { minutes: Math.round(r.duration_ms / 60_000) }), state: r.state })),
+    ...own.map((a): Source => ({ id: `${DOC}${a.uid}`, title: a.base_name || a.original_name || UNTITLED, kind: "document", date: new Date(a.created_at).toISOString(), state: "text_ready" })),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+}
 
 export function mongoLibrary(client: MongoClient, userId: string, platform: string, chatId: string, session: SessionStore): Library {
   const db = client.db("ai-toolkit");
@@ -27,17 +42,16 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
       for await (const j of jobs) if (typeof j.result === "string" && j.result) texts.set(refs.get(j.uid)!, j.result);
     }
     const sources = rows.map((r): Source => ({
-      id: r.uid, title: r.title || "بدون عنوان", kind: r.kind, date: new Date(r.created_at).toISOString(),
+      id: r.uid, title: r.title || UNTITLED, kind: r.kind, date: new Date(r.created_at).toISOString(),
       ...(r.duration_ms ? { minutes: Math.round(r.duration_ms / 60_000) } : {}),
       state: texts.has(r.uid) ? "text_ready" : r.state === "text_ready" ? "no_text" : r.state,
     }));
-    // Word, Excel and text files are read inside the bot, so the engine's library never heard of them.
     for (const bot of bots) {
-      const own = bot.collection("Artifact").find({ user_id: userId, source_type: "document", mime_type: { $ne: null }, content: { $ne: "" }, "meta_data.task_uid": null, is_deleted: { $ne: true } }, { projection: { uid: 1, content: 1, base_name: 1, original_name: 1, created_at: 1 } });
+      const own = bot.collection("Artifact").find({ user_id: userId, ...OWN_DOCUMENT, is_deleted: { $ne: true } }, { projection: { uid: 1, content: 1, base_name: 1, original_name: 1, created_at: 1 } });
       for await (const a of own) {
         const id = `${DOC}${a.uid}`;
         texts.set(id, a.content);
-        sources.push({ id, title: a.base_name || a.original_name || "بدون عنوان", kind: "document", file_type: /\.(\w{1,5})$/.exec(a.original_name ?? "")?.[1], date: new Date(a.created_at).toISOString(), state: "text_ready" });
+        sources.push({ id, title: a.base_name || a.original_name || UNTITLED, kind: "document", file_type: /\.(\w{1,5})$/.exec(a.original_name ?? "")?.[1], date: new Date(a.created_at).toISOString(), state: "text_ready" });
       }
     }
     sources.sort((a, b) => b.date.localeCompare(a.date));

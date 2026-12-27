@@ -1,6 +1,6 @@
 # mirza-agent
 
-Mirza as one agent with one endless session per user, on `@earendil-works/pi-agent-core`. It lists, searches, reads, renames and removes the user's library, reads the old chat, and makes outputs (notes, summary, PDF, Word, subtitles, voice, video) with Mirza's engines. Decision paper: [docs/AGENT_REWRITE_2026-12.fa.md](../docs/AGENT_REWRITE_2026-12.fa.md).
+Mirza as one agent with one endless session per user, on `@earendil-works/pi-agent-core`. It lists, searches, reads, renames and removes the user's library, reads the old chat, keeps standing orders, and makes outputs (notes, summary, PDF, Word, subtitles, voice, video) with Mirza's engines. Decision paper: [docs/AGENT_REWRITE_2026-12.fa.md](../docs/AGENT_REWRITE_2026-12.fa.md).
 
 mirza-bot receives the message, calls `POST /turn` here, and shows the answer. A button tap goes to `POST /answer`.
 
@@ -14,3 +14,5 @@ mirza-bot receives the message, calls `POST /turn` here, and shows the answer. A
 - Test: `bun test && bun run check`. Compare models: `OPENROUTER_API_KEY=... ONLY=luna REPEAT=3 bun run bench`.
 - Run on uln: `docker compose up -d --build`. Logs: `docker logs mirza-agent-agent-1`, `docker logs mirza-agent-test-bot` (counts only, no user text).
 - Follow one message: `agent.turn` and `agent.output` here, `agent_core` in mirza-bot and `x-trace-id` in ai-toolkit share one id. `status: failed` carries `reason`. After a restart unfinished jobs continue; a paid job whose state is unknown is reported, not repeated.
+- **Standing orders** (`src/standing.ts`). The user says once what must happen for every new file or at a time of day. The order starts after a yes/no tap. mirza-bot asks `POST /due` every minute and starts each run as a turn with a fresh grant. In code: once per order and file, `DAILY` runs a day for all orders of a user together, three tries for a run that did nothing, no making up for files that came while an order was off, off with one notice when the coins run out. Read it: `agent.order_due` and `agent.turn` with `standing: true` (counts and kinds only).
+- **Steps.** `POST /jobs` gives the running turn's steps (`now`), and the turn's answer has them all (`steps`), so the user sees which files were read. Titles go only to the user, never to the log.

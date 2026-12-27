@@ -5,7 +5,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.4.3";
+export const VERSION = "0.5.0";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -15,9 +15,14 @@ export interface Message {
   text: string; message_id: string; trace?: string; notes: string[];
   reply?: { id: string; title: string; text: string } | null;
   recent: { id: string; title: string; at: string }[];
+  /** A run of a standing order: nobody wrote this message. */
+  run?: string;
 }
 /** `acted`: something was already done for the user, so nobody else may answer this message again. */
-export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; reason?: string; tools: string[] }
+export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; reason?: string; tools: string[]; steps?: Step[]; /** The order had nothing to do with this file. */ skipped?: boolean; /** It is tried again by itself. */ again?: boolean }
+/** One thing the agent did, for the user to see: the tool and the files or words it was about. */
+export interface Step { tool: string; about: string; file?: string; state: "running" | "done" | "failed" }
+const MAX_STEPS_SHOWN = 30;
 
 const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search"]);
 /** Said with every message of the app: once in the prompt was not enough, answers named files in plain text. */
@@ -36,6 +41,16 @@ export class Chat {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private models: ReturnType<typeof chatModels>, private hands: Hands, private store: SessionStore, private actor: string, private key: () => string) {}
   private get shelf(): Shelf { return this.hands.shelf; }
+  /** The turn that runs now, for the page that waits for it. */
+  now: { ref: string; steps: Step[] } | null = null;
+
+  /** What a tool call is about, in the user's words: names of files, or what is looked for. */
+  private async step(tool: string, a: any): Promise<Step> {
+    const id: string | undefined = a?.id ?? a?.source ?? a?.ids?.[0];
+    const found = id && (/^o\d+$/.test(id) ? (await this.hands.outputs.read(id))?.source : await this.hands.lib.find(id).catch(() => null));
+    const what = found ? found.title : a?.query ?? a?.question ?? a?.title ?? "";
+    return { tool: tool === "make_output" ? `make_${a?.kind}` : tool, about: String(what).slice(0, 120), ...(found && found.kind !== "output" && found.kind !== "message" && { file: found.id }), state: "running" };
+  }
 
   /** Messages of one user run one after another, so the session never forks. */
   say(m: Message): Promise<Turn> {
@@ -55,8 +70,11 @@ export class Chat {
   }
 
   private async turn(m: Message): Promise<Turn> {
-    const { text } = m, { outputs } = this.hands;
+    const { outputs, standing } = this.hands;
     const started = Date.now();
+    const order = m.run ? await standing.begin(m.run) : null;
+    if (m.run && !order) return { text: "", status: "ok", acted: false, tools: [], skipped: true }; // done before, or switched off
+    const text = order ?? m.text;
     const trace = m.trace || crypto.randomUUID();
     const saved = await this.store.load();
     await this.store.append("user", text);
@@ -64,19 +82,36 @@ export class Chat {
     const app = isApp(m.message_id);
     if (app) this.hands.lib.refresh(); // what was just recorded in the app is what the user asks about
     outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app };
-    this.shelf.replyTo = m.message_id;
+    this.shelf.replyTo = standing.replyTo = m.message_id;
+    standing.running = !!order;
     const agent = makeAgent(this.models, this.hands, [...head, ...saved.messages], this.actor, m.notes, this.key);
-    const news = outputs.news(), changed = this.shelf.news();
+    const news = outputs.news(), changed = this.shelf.news(), orders = standing.news();
+    const steps: Step[] = [], open = new Map<string, Step>();
+    this.now = { ref: m.message_id, steps };
+    agent.subscribe(async (e: any) => {
+      if (e.type === "tool_execution_start" && steps.length < MAX_STEPS_SHOWN) {
+        const s: Step = { tool: e.toolName, about: "", state: "running" };
+        steps.push(s);
+        open.set(e.toolCallId, s);
+        const more = await this.step(e.toolName, e.args).catch(() => null);
+        if (more) Object.assign(s, more, { state: s.state });
+      }
+      if (e.type === "tool_execution_end") { const s = open.get(e.toolCallId); if (s) s.state = e.isError ? "failed" : "done"; }
+    });
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${news.text}${changed.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
+    this.now = null;
+    standing.running = false;
     const fresh: any[] = agent.state.messages.slice(before);
-    const reply = app ? lastText(fresh) : withoutLinks(lastText(fresh));
+    const said = app ? lastText(fresh) : withoutLinks(lastText(fresh));
+    const skipped = !!order && /^\W*NOTHING\W*$/.test(said);
+    const reply = skipped ? "" : said;
     // No words after a screen or a button is fine: the user already has the answer.
     const shown = fresh.some((m) => m.role === "toolResult" && !m.isError && /^(shown to|changed, and|waiting)|"status":"waiting/.test(m.content?.[0]?.text ?? ""));
-    failure ??= agent.state.errorMessage ?? (reply || shown ? undefined : "empty_reply");
+    failure ??= agent.state.errorMessage ?? (said || shown ? undefined : "empty_reply");
     const tools: string[] = fresh.filter((m) => m.role === "toolResult").map((m) => `${m.toolName}:${m.isError ? "error" : "ok"}`);
     // Also after an error: a tool that failed half-way may have sent or started something.
     const acted = fresh.some((m) => m.role === "toolResult" && !READ_ONLY.has(m.toolName));
@@ -85,22 +120,24 @@ export class Chat {
     const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
     // Counts only: no message text, titles or search words.
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: app ? "app" : "bot", version: VERSION, model: this.hands.model,
+      at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: app ? "app" : "bot", standing: !!order, skipped, version: VERSION, model: this.hands.model,
       status: failure ? "failed" : "ok", reason, ms: Date.now() - started, calls: replies.length,
       tools, replied: !!m.reply,
       input: sum((u) => u.input), cached: sum((u) => u.cacheRead), cache_write: sum((u) => u.cacheWrite), output: sum((u) => u.output), usd: +sum((u) => u.cost.total).toFixed(6),
     }));
-    if (failure) return { text: "", status: "failed", acted, reason, tools };
+    const again = m.run ? await standing.end(m.run, { ok: !failure, acted, skipped, reason }).catch(() => false) : undefined;
+    if (failure) return { text: "", status: "failed", acted, reason, tools, steps, again };
     try {
       await outputs.told(news.ids);
       await changed.seen();
+      await orders.seen();
       if (reply) await this.store.append("assistant", reply);
       await this.store.save({ summary: saved.summary, messages: trimOldTools([...saved.messages, ...fresh]), at: new Date().toISOString() });
     } catch (e) {
       // The user still gets this answer; only the memory of it is lost.
       console.error(JSON.stringify({ at: new Date().toISOString(), event: "agent.save_failed", trace, actor: this.actor, version: VERSION, reason: (e as any).code ?? (e as Error).name }));
     }
-    return { text: reply, status: "ok", acted, tools };
+    return { text: reply, status: "ok", acted, tools, steps, skipped };
   }
 
   /** Turn the oldest part of a long session into a summary. */

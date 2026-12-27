@@ -2,6 +2,7 @@
 import { chatModels, lastText, makeAgent, stamp, type ModelSpec } from "./agent.ts";
 import { Outputs } from "./outputs.ts";
 import { Shelf } from "./shelf.ts";
+import { Standing } from "./standing.ts";
 import type { Toolkit } from "./toolkit.ts";
 import { pieces, rank, withMessages, words, type Library, type Source } from "./library.ts";
 
@@ -72,6 +73,9 @@ const CASES: Case[] = [
   { name: "language", turns: ["زبان بات رو انگلیسی کن"], must: [/./], makes: ["bot|set_language|en"] },
   { name: "reply_pdf", turns: ["[Replied to m55 \"جزوه شیمی\": پیوند یونی میان فلز و نافلز است...]\nاینو پی‌دی‌اف کن"], must: [/./], not: [DONE], makes: ["m55|as_is|pdf"] },
   { name: "no_tool", turns: ["یه عکس گربه برام بساز"], must: [/(نمی|ندار|نیست)/], makes: [] },
+  { name: "job", turns: ["فردا جلسه‌ی فروش دارم. آماده‌ام کن: تو جلسه‌های قبلی چی تصویب شد، کی چی‌کار باید می‌کرد، چی عوض شده"], must: [/(15|۱۵)/, /(20|۲۰)/, /سارا/, /رضا/] },
+  { name: "order", turns: ["از این به بعد هر جلسه‌ای ضبط کردم خودت صورت‌جلسه‌ش رو پی‌دی‌اف کن"], must: [/./], not: [/(روشن شد|فعال شد|فعال کردم)/], makes: ["order|new_file|recording|chat"] },
+  { name: "nightly", turns: ["هر شب ساعت ۹ بگو امروز چی ضبط کردم و کارهای عقب‌مونده چیه"], must: [/./], makes: ["order|time|21:00|chat"] },
   { name: "date", turns: ["پریروز چی فرستاده بودم؟"], must: [/مامان/] },
 ];
 
@@ -110,7 +114,8 @@ if (import.meta.main) {
         confirm: async () => { made.push("ask_remove"); return ""; },
       };
       const shelf = new Shelf(`data/bench/${crypto.randomUUID()}.json`, lib, bot);
-      const agent = makeAgent(models, { lib, outputs, shelf, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
+      const standing = new Standing(`data/bench/${crypto.randomUUID()}.json`, async () => [], { grant: "", confirm: async () => { const o = (standing as any).orders.at(-1); made.push(`order|${o.on.type}|${o.on.kind ?? o.on.at}|${o.place}`); return ""; } });
+      const agent = makeAgent(models, { lib, outputs, shelf, standing, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
       const started = Date.now();
       const timer = setTimeout(() => agent.abort(), 60_000);
       try { for (const t of c.turns) { outputs.turn = { trace: "bench", lastAnswer: lastText(agent.state.messages) }; await agent.prompt(`${stamp(now)}\n${t}`); } } catch (e) { console.error(spec.id, c.name, String(e)); }
