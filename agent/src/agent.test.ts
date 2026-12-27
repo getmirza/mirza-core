@@ -33,3 +33,8 @@ test("compaction cuts at a user turn and keeps the newest one", () => {
   const huge = [user(), bot(), user(), tool(30_000), bot()];
   expect(cutPoint(huge, 2_000, 800)).toBe(2);
 });
+
+test("a file without text is found by its title", () => {
+  const source = { id: "x", title: "جزوه‌ی فیزیک", kind: "document", date: "2026-12-01", state: "no_text" };
+  expect(rank(pieces(source, ""), "جزوه فیزیک", 3).map((p) => p.id)).toEqual(["x"]);
+});

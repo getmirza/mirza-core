@@ -74,7 +74,7 @@ export function agentTools(hands: Hands): AgentTool<any>[] {
     {
       name: "library_search",
       label: "search",
-      description: "Find passages by words in the text of all the user's files. Use the key words of the subject, not a sentence.",
+      description: "Find files and passages by words in the title or text of all the user's files. Use the key words of the subject, not a sentence.",
       parameters: { type: "object", properties: { query: str("Key words") }, required: ["query"] },
       execute: async (_id, a: any) => text((await lib.search(a.query, 6)).map(withPersianDate)),
     },

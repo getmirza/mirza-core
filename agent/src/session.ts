@@ -2,7 +2,7 @@
  * One endless session per user. Everything is kept on disk; the model sees a
  * short summary, the recent turns, and can search the rest (chat_history).
  */
-import { appendFile, mkdir, rename } from "node:fs/promises";
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 /** Rough and high on purpose: about 3 characters of Persian per token. */
@@ -24,7 +24,7 @@ export function trimOldTools(messages: AgentMessage[]): AgentMessage[] {
 
 /** Write a file as one step, so a crash leaves the old one and never half of it. Texts of users: owner only. */
 export async function writeWhole(file: string, value: unknown): Promise<void> {
-  await Bun.write(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
+  await writeFile(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
   await rename(`${file}.tmp`, file);
 }
 

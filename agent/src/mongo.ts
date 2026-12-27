@@ -32,7 +32,7 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
     }));
     const tasks = new Map<string, Task>();
     for (const r of rows) for (const t of r.task_refs ?? []) if (t.kind === "transcribe" || t.kind === "youtube") tasks.set(r.uid, { type: t.kind, uid: t.uid });
-    return { at: Date.now(), sources, tasks, texts, index: sources.flatMap((s) => (texts.has(s.id) ? pieces(s, texts.get(s.id)!) : [])) };
+    return { at: Date.now(), sources, tasks, texts, index: sources.flatMap((s) => pieces(s, texts.get(s.id) ?? "")) /* a file without text is still found by its title */ };
   };
   const data = async () => (cache && Date.now() - cache.at < REFRESH_MS ? cache : (cache = await build()));
 

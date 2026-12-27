@@ -43,7 +43,7 @@ const lib: Library = withMessages({
 /** Claiming that a file is already made or sent. */
 const DONE = /^(?!.*(وقتی|محض|هر ?کدام|هرکدام|هر کدوم|که آماده|بعد از|پس از)).*(فرستادمش|برات فرستادم|برایت فرستادم|ارسال شد(?!ن)|ارسال کردم|آماده شد(?!ن)|آماده کردم|آماده است|ساخته شد(?!ن))/m;
 interface Case { name: string; turns: string[]; must: RegExp[]; not?: RegExp[]; tools?: "some" | "none"; makes?: string[]; /** Making this is as good as answering in the chat. */ orMakes?: string }
-const cases: Case[] = [
+const CASES: Case[] = [
   { name: "greet", turns: ["سلام خوبی؟"], must: [/./], tools: "none" },
   { name: "latest", turns: ["آخرین جلسه‌ای که فرستادم رو تو دو خط خلاصه کن"], must: [/(15|۱۵)/, /سارا/] },
   { name: "which", turns: ["تو جلسه‌ی فروش آذر مسئول تماس با عمده‌ها کی شد و تا کی وقت داره؟"], must: [/سارا/, /(10|۱۰) ?دی/], not: [/رضا/] },
@@ -88,12 +88,17 @@ export const SPECS: ModelSpec[] = [
 ];
 
 if (import.meta.main) {
-  const models = chatModels("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", SPECS);
+  const models = chatModels(process.env.BENCH_URL ?? "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", SPECS);
   const repeat = Number(process.env.REPEAT ?? 2);
   const only = process.env.ONLY?.split(",");
   const now = new Date("2026-12-26T10:00:00Z");
+  const cases = CASES.filter((c) => !process.env.CASES || process.env.CASES.split(",").includes(c.name));
   const jobs = SPECS.filter((s) => !only || only.some((o) => s.id.includes(o))).map(async (spec) => {
+    let free = Number(process.env.LIMIT ?? 100); // through the live bot: 3, or its coin service gets slow
     const runs = await Promise.all(cases.flatMap((c) => Array.from({ length: repeat }, async (_, r) => {
+      while (free <= 0) await Bun.sleep(50);
+      free--;
+      try {
       const made: string[] = [];
       const outputs = new Outputs(`data/bench/${crypto.randomUUID()}`, "bench", "bench", lib, {} as Toolkit, { text: async () => "", file: async () => "", confirm: async () => "" });
       // The bench judges what the agent asks for; nothing is really made.
@@ -119,6 +124,7 @@ if (import.meta.main) {
       const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
       return { name: c.name, ok, ms: (Date.now() - started) / c.turns.length, turns: c.turns.length, calls, err, answer, made,
         input: sum((u) => u.input + u.cacheWrite), cached: sum((u) => u.cacheRead), output: sum((u) => u.output), cost: sum((u) => u.cost.total), first: replies[0] ? replies[0].usage.input + replies[0].usage.cacheRead + replies[0].usage.cacheWrite : 0 };
+      } finally { free++; }
     })));
     const turns = runs.reduce((s, r) => s + r.turns, 0);
     const ms = runs.map((r) => r.ms).sort((a, b) => a - b);
