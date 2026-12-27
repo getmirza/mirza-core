@@ -38,7 +38,7 @@ afterAll(() => { server.stop(true); });
 const base = server.url.href.replace(/\/$/, "");
 const src = (id: string, kind = "recording") => ({ id, title: `فایل ${id}`, kind, date: "2026-12-24", state: "text_ready" });
 const lib: Library = {
-  list: async () => [], search: async () => [], history: async () => [], file: async (id) => id, byTask: async () => undefined, refresh: () => {},
+  list: async () => [], search: async () => [], history: async () => [], file: async (id) => id, byTask: async () => undefined, moments: async () => [], refresh: () => {},
   read: async (id) => (id === "s1" || id === "d1" ? { source: src(id), text: "متن جلسه", total: 8 } : null),
   find: async (id) => (id === "s1" || id === "d1" ? src(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),

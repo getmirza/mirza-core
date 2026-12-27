@@ -57,6 +57,9 @@ const REASONS: Record<string, string> = {
 };
 export const label = (k: Kind): string => (k in WRITTEN ? WRITTEN[k as keyof typeof WRITTEN][1] : k === "as_is" ? "متن" : MEDIA[k as keyof typeof MEDIA]);
 
+/** Messages of the Qalam app are named app…; a messenger numbers its own. */
+export const isApp = (message?: string): boolean => !!message?.startsWith("app");
+
 export class Outputs {
   private jobs: Job[] = [];
   private running = 0;
@@ -64,7 +67,7 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number } = { trace: "", lastAnswer: "" };
+  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean } = { trace: "", lastAnswer: "" };
 
   constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit, private out: Delivery, private retryMs = 1_000) {}
 
@@ -110,6 +113,10 @@ export class Outputs {
 
   /** True for a message this agent delivered itself. */
   sent(message: string): boolean { return this.jobs.some((j) => j.message === message); }
+  /** What is being made for the app, for its page. */
+  making(): { id: string; label: string; title: string }[] {
+    return this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state) && isApp(j.replyTo)).map((j) => ({ id: j.id, label: label(j.kind), title: j.title }));
+  }
   busy(): boolean { return this.running > 0 || this.waiting.length > 0; }
 
   /** What finished since the last turn, for the next user message. Call told() once the agent has answered. */
@@ -348,7 +355,7 @@ export class Outputs {
   /** Counts and kinds only: no title, no text. */
   private log(j: Job, started: number) {
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: "bot", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
+      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: isApp(j.replyTo) ? "app" : "bot", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
       language: j.language, status: j.state === "done" ? "ok" : "failed", reason: j.reason, reused: !!j.reused, engine_task: j.engineTask, amount: j.amount ?? 0, ms: Date.now() - started, since_request_ms: Date.now() - Date.parse(j.at),
     }));
   }

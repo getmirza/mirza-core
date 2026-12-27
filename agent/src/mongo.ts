@@ -4,7 +4,7 @@
  * Every query names the user. Changes go through the API (bot.ts).
  */
 import type { MongoClient } from "mongodb";
-import { DOC, pieces, rank, words, type Library, type Piece, type Source } from "./library.ts";
+import { DOC, pieces, placeMoments, rank, words, type Library, type Piece, type Source } from "./library.ts";
 import type { SessionStore } from "./session.ts";
 
 const JOBS: Record<string, string> = { transcribe: "TranscribeTask", ocr: "OcrTask", youtube: "YoutubeTranscriptTask", webpage: "WebpageTask" };
@@ -59,6 +59,12 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
     },
     find: async (id) => (await data()).sources.find((s) => s.id === id) ?? null,
     task: async (id) => (await data()).tasks.get(id),
+    moments: async (id) => {
+      const d = await data(), task = d.tasks.get(id), text = d.texts.get(id);
+      if (task?.type !== "transcribe" || !text) return [];
+      const job = await db.collection("TranscribeTask").findOne({ uid: task.uid, user_id: userId }, { projection: { "segments.start": 1, "segments.text": 1 } });
+      return placeMoments(text, job?.segments ?? []);
+    },
     file: async (id) => id,
     byTask: async (uid) => [...(await data()).tasks].find(([, t]) => t.uid === uid)?.[0],
     refresh: () => { cache = null; },

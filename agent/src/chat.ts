@@ -1,10 +1,11 @@
 /** One user turn: load the session, run the agent, compact when long, record what happened. */
 import { chatModels, lastText, makeAgent, stamp } from "./agent.ts";
 import type { Shelf } from "./shelf.ts";
+import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
 
-export const VERSION = "0.3.2";
+export const VERSION = "0.4.0";
 const TURN_TIMEOUT_MS = 90_000;
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
 const RECENT_MS = 24 * 60 * 60_000; // first message ever: what the last day brought
@@ -19,6 +20,8 @@ export interface Message {
 export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; reason?: string; tools: string[] }
 
 const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search"]);
+/** Links to library files work only in the app. */
+const withoutLinks = (s: string) => s.replace(/\[([^\]]*)\]\(file:[^)]*\)/g, "$1");
 const quote = (s: string) => s.replace(/\s+/g, " ").slice(0, 80);
 
 /** Provider errors can quote the request, so only their kind is logged. */
@@ -56,17 +59,19 @@ export class Chat {
     const saved = await this.store.load();
     await this.store.append("user", text);
     const head: any[] = saved.summary ? [{ role: "user", content: `[Summary of the earlier chat]\n${saved.summary}`, timestamp: 0 }] : [];
-    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: lastText(saved.messages), text };
+    const app = isApp(m.message_id);
+    if (app) this.hands.lib.refresh(); // what was just recorded in the app is what the user asks about
+    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app };
     this.shelf.replyTo = m.message_id;
     const agent = makeAgent(this.models, this.hands, [...head, ...saved.messages], this.actor, m.notes, this.key);
     const news = outputs.news(), changed = this.shelf.news();
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${news.text}${changed.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? "[Qalam app]\n" : ""}${news.text}${changed.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     const fresh: any[] = agent.state.messages.slice(before);
-    const reply = lastText(fresh);
+    const reply = app ? lastText(fresh) : withoutLinks(lastText(fresh));
     // No words after a screen or a button is fine: the user already has the answer.
     const shown = fresh.some((m) => m.role === "toolResult" && !m.isError && /^(shown to|changed, and|waiting)|"status":"waiting/.test(m.content?.[0]?.text ?? ""));
     failure ??= agent.state.errorMessage ?? (reply || shown ? undefined : "empty_reply");
@@ -78,7 +83,7 @@ export class Chat {
     const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
     // Counts only: no message text, titles or search words.
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: "bot", version: VERSION, model: this.hands.model,
+      at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: app ? "app" : "bot", version: VERSION, model: this.hands.model,
       status: failure ? "failed" : "ok", reason, ms: Date.now() - started, calls: replies.length,
       tools, replied: !!m.reply,
       input: sum((u) => u.input), cached: sum((u) => u.cacheRead), cache_write: sum((u) => u.cacheWrite), output: sum((u) => u.output), usd: +sum((u) => u.cost.total).toFixed(6),

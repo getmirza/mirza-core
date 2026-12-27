@@ -43,7 +43,7 @@ const base: Library = {
   list: async () => [file("s1")], search: async () => [], history: async () => [],
   read: async () => null, find: async (id) => (id === "s1" || id === "doc-7" ? file(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
-  file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
+  moments: async () => [{ offset: 0, second: 0 }, { offset: 620, second: 95 }], file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
 };
 let dir = "";
 beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
@@ -165,4 +165,44 @@ test("a file the bot read itself is renamed and removed through its message", as
   const { question } = calls.find((c) => c.path === "POST /send")!.body;
   await shelf.answer(question, true);
   expect(calls.filter((c) => c.path.includes("/document/")).map((c) => [c.path, c.body])).toEqual([["PATCH /document/7", { title: "نو" }], ["DELETE /document/7", null]]);
+});
+
+const APP = `app${"a".repeat(32)}`;
+const said = (i: number) => JSON.stringify(asked()[i].messages.at(-1));
+
+test("the app and the bot are one conversation; links to files stay in the app", async () => {
+  const { chat } = await make();
+  model = ["در [فایل s1](file:s1@95) گفتید", "بله"];
+  expect((await chat.say(msg("بودجه چه شد؟", { message_id: APP }))).text).toBe("در [فایل s1](file:s1@95) گفتید");
+  expect(said(0)).toContain("[Qalam app]");
+  await chat.say(msg("کدام جلسه؟"));
+  expect(said(1)).not.toContain("[Qalam app]");
+  expect(JSON.stringify(asked()[1].messages)).toContain("بودجه چه شد؟");
+  model = ["در [فایل s1](file:s1) بود"]; // it copies its own earlier style
+  expect((await chat.say(msg("دوباره بگو"))).text).toBe("در فایل s1 بود");
+});
+
+test("for the app a read shows moments, and the bot's screens are not opened", async () => {
+  const { chat, lib } = await make();
+  lib.read = async (id) => ({ source: file(id), text: "x".repeat(1_000), total: 1_000 });
+  model = [{ tool: "library_read", args: { id: "s1" } }, "خواندم", { tool: "bot", args: { action: "team" } }, "در بات است"];
+  await chat.say(msg("بخوان", { message_id: APP }));
+  expect(said(1)).toContain("[@95]");
+  await chat.say(msg("تیم من", { message_id: APP }));
+  expect(calls.some((c) => c.path === "POST /action")).toBe(false);
+  model = [{ tool: "library_read", args: { id: "s1" } }, "خواندم"];
+  await chat.say(msg("بخوان"));
+  expect(said(5)).not.toContain("[@95]");
+});
+
+test("removing asked in the app is confirmed in the app, and what is made for it is shown there", async () => {
+  const { chat, outputs } = await make();
+  model = [{ tool: "library_edit", args: { action: "remove", ids: ["s1"] } }, "پرسیدم", { tool: "make_output", args: { source: "s1", kind: "audio" } }, "می‌سازم"];
+  await chat.say(msg("پاکش کن", { message_id: APP }));
+  expect(calls.find((c) => c.path === "POST /send")!.body).toMatchObject({ reply_to: APP });
+  expect(calls.some((c) => c.path.startsWith("DELETE"))).toBe(false);
+  await chat.say(msg("صدایش را بده", { message_id: APP }));
+  await outputs.idle();
+  expect(calls.filter((c) => c.path === "POST /send").at(-1)!.body.reply_to).toBe(APP); // it failed here: told in the app
+  expect(outputs.making()).toEqual([]);
 });

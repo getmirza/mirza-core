@@ -36,7 +36,7 @@ const lib: Library = withMessages({
   },
   find: async (id) => docs.find((d) => d.source.id === id)?.source ?? null,
   task: async (id) => (docs.find((d) => d.source.id === id)?.source.kind === "recording" ? { type: "transcribe", uid: id } : undefined),
-  file: async (id) => id, byTask: async () => undefined, refresh: () => {},
+  file: async (id) => id, byTask: async () => undefined, moments: async () => [], refresh: () => {},
   history: async (q, n) => past.filter((p) => words(q).some((w) => words(p.text).some((x) => x.startsWith(w) || w.startsWith(x)))).slice(0, n),
 }, async (id) => (id === "55" ? { title: "جزوه شیمی", text: "پیوند یونی میان فلز و نافلز است.", task_uid: "" } : null));
 

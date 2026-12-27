@@ -81,6 +81,10 @@ const server = Bun.serve({
     try {
       if (path === "/turn") return Response.json(await turn((await req.json()) as any, req.headers.get("x-trace-id") || undefined));
       if (path === "/answer") return Response.json(await answer((await req.json()) as any));
+      if (path === "/jobs") {
+        const p = await people.get(actorOf((await req.json()) as any)); // not opened just for this
+        return Response.json({ jobs: p?.outputs.making() ?? [] });
+      }
       return new Response(null, { status: 404 });
     } catch (e) {
       log("agent.request_failed", { path, reason: (e as Error).name }); // the message could quote the user
