@@ -105,6 +105,9 @@ export class Outputs {
     return j ? { source: { id, title: `${label(j.kind)}: ${j.title}`, kind: "output", date: j.at, state: "text_ready" }, text: await Bun.file(this.textFile(id)).text() } : null;
   }
 
+  /** The file an output was made from. */
+  madeFrom(id: string): string | undefined { const s = this.jobs.find((j) => j.id === id)?.source; return s?.startsWith("text:") ? undefined : s; }
+
   /** True for a message this agent delivered itself. */
   sent(message: string): boolean { return this.jobs.some((j) => j.message === message); }
   busy(): boolean { return this.running > 0 || this.waiting.length > 0; }
@@ -129,12 +132,12 @@ export class Outputs {
       parameters: {
         type: "object",
         properties: {
-          source: { type: "string", description: "File id, output id, last_answer (your previous reply) or this_message (text the user pasted now)" },
+          source: { type: "string", description: "File id, output id, last_answer (your very last reply; for an earlier answer give its words in text) or this_message (text the user pasted now)" },
           kind: { type: "string", enum: KINDS, description: "as_is = the text unchanged (full transcript, or only a format change)" },
           format: { type: "string", enum: FORMATS, description: "For text kinds, only if the user named one" },
           language: { type: "string", enum: Object.keys(LANGUAGES), description: "Only if the user named one" },
-          text: { type: "string", description: "Instead of source: new Markdown you write for a file" },
-          title: { type: "string", description: "With text, last_answer or this_message" },
+          text: { type: "string", description: "Instead of source: Markdown you write for a file, or words to read aloud" },
+          title: { type: "string", description: "Name of the file: with text, last_answer or this_message, or when the user wants another name for a made file (send it again so)" },
           again: { type: "boolean", description: "Only if the user wants it remade" },
         },
         required: ["kind"],
@@ -167,7 +170,7 @@ export class Outputs {
       const meta = got?.source ?? (await this.lib.find(source));
       if (!meta) throw new Error("no file with this id; use library_list or library_search");
       text = got?.text ?? "";
-      title = this.jobs.find((j) => j.id === source)?.title ?? meta.title;
+      title = a.title?.trim() || (this.jobs.find((j) => j.id === source)?.title ?? meta.title);
       minutes = meta.minutes;
       task = await this.lib.task(source);
     }
@@ -180,8 +183,9 @@ export class Outputs {
 
     const language = kind === "translation" ? a.language ?? otherLanguage(text) : a.language;
     const long = kind === "notes" || kind === "minutes" || (kind === "as_is" && text.length > CHAT_CHARS);
-    const format: Format = kind in MEDIA ? "markdown" : a.format ?? (long ? "pdf" : "chat");
     const textKey = `${source}|${kind}|${language ?? ""}`;
+    const renamed = a.title && !own ? this.jobs.findLast((j) => j.id === source || j.textKey === textKey)?.format : undefined; // another name, same format
+    const format: Format = kind in MEDIA ? "markdown" : a.format ?? renamed ?? (long ? "pdf" : "chat");
     const key = `${textKey}|${format}`;
     const active = this.jobs.find((j) => j.key === key && ["confirm", "queued", "working", "sending"].includes(j.state) && !this.expired(j));
     if (active) return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };

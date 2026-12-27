@@ -64,7 +64,7 @@ export function agentTools(hands: Hands): AgentTool<any>[] {
       parameters: {
         type: "object",
         properties: {
-          kind: { type: "string", enum: ["recording", "document", "link", "output"], description: "output = things you made" },
+          kind: { type: "string", enum: ["recording", "document", "link", "output"], description: "output = only things you made; never what the user sent" },
           after: str("ISO date, inclusive"),
           before: str("ISO date, exclusive"),
         },

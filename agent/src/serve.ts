@@ -33,7 +33,7 @@ async function open(who: Who, grant: string): Promise<Person> {
   const bot = new Bot(botUrl, grant), store = new SessionStore(dir, actor);
   const lib = withMessages(mongoLibrary(mongo, who.user_id, who.platform, who.chat_id, store), (id) => bot.message(id));
   const outputs = new Outputs(dir, actor, VERSION, lib, new Toolkit(botUrl, bot.auth), bot);
-  const shelf = new Shelf(`${dir}/${actor}.removals.json`, lib, bot);
+  const shelf = new Shelf(`${dir}/${actor}.removals.json`, lib, bot, (id) => outputs.madeFrom(id));
   await Promise.all([outputs.open(), shelf.open()]);
   return { bot, outputs, shelf, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, bot, model }, store, actor, () => bot.grant) };
 }

@@ -4,7 +4,7 @@
  * Every query names the user. Changes go through the API (bot.ts).
  */
 import type { MongoClient } from "mongodb";
-import { pieces, rank, words, type Library, type Piece, type Source } from "./library.ts";
+import { DOC, pieces, rank, words, type Library, type Piece, type Source } from "./library.ts";
 import type { SessionStore } from "./session.ts";
 
 const JOBS: Record<string, string> = { transcribe: "TranscribeTask", ocr: "OcrTask", youtube: "YoutubeTranscriptTask", webpage: "WebpageTask" };
@@ -12,7 +12,8 @@ const REFRESH_MS = 60_000;
 
 export function mongoLibrary(client: MongoClient, userId: string, platform: string, chatId: string, session: SessionStore): Library {
   const db = client.db("ai-toolkit");
-  const bot = client.db("mirza-bot");
+  // The first is this bot's own; the test bot also reads the main bot's, so the chat before it is known.
+  const bots = (process.env.BOT_DBS ?? "mirza-bot").split(",").map((name) => client.db(name));
   type Task = { type: "transcribe" | "youtube"; uid: string };
   let cache: { at: number; sources: Source[]; tasks: Map<string, Task>; texts: Map<string, string>; index: Piece[] } | null = null;
 
@@ -30,6 +31,16 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
       ...(r.duration_ms ? { minutes: Math.round(r.duration_ms / 60_000) } : {}),
       state: texts.has(r.uid) ? "text_ready" : r.state === "text_ready" ? "no_text" : r.state,
     }));
+    // Word, Excel and text files are read inside the bot, so the engine's library never heard of them.
+    for (const bot of bots) {
+      const own = bot.collection("Artifact").find({ user_id: userId, source_type: "document", mime_type: { $ne: null }, content: { $ne: "" }, "meta_data.task_uid": null, is_deleted: { $ne: true } }, { projection: { uid: 1, content: 1, base_name: 1, original_name: 1, created_at: 1 } });
+      for await (const a of own) {
+        const id = `${DOC}${a.uid}`;
+        texts.set(id, a.content);
+        sources.push({ id, title: a.base_name || a.original_name || "بدون عنوان", kind: "document", file_type: /\.(\w{1,5})$/.exec(a.original_name ?? "")?.[1], date: new Date(a.created_at).toISOString(), state: "text_ready" });
+      }
+    }
+    sources.sort((a, b) => b.date.localeCompare(a.date));
     const tasks = new Map<string, Task>();
     for (const r of rows) for (const t of r.task_refs ?? []) if (t.kind === "transcribe" || t.kind === "youtube") tasks.set(r.uid, { type: t.kind, uid: t.uid });
     return { at: Date.now(), sources, tasks, texts, index: sources.flatMap((s) => pieces(s, texts.get(s.id) ?? "")) /* a file without text is still found by its title */ };
@@ -52,7 +63,7 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
     byTask: async (uid) => [...(await data()).tasks].find(([, t]) => t.uid === uid)?.[0],
     refresh: () => { cache = null; },
     history: async (q, n) => {
-      const old = await bot.collection("Message").find({ platform, platform_chat_id: chatId, user_id: userId }, { projection: { created_at: 1, role: 1, content: 1 } }).sort({ created_at: -1 }).limit(3000).toArray();
+      const old = (await Promise.all(bots.map((bot) => bot.collection("Message").find({ platform, platform_chat_id: chatId, user_id: userId }, { projection: { created_at: 1, role: 1, content: 1 } }).sort({ created_at: -1 }).limit(3000).toArray()))).flat();
       const rows = [
         ...(await session.all()),
         ...old.map((m) => ({ date: new Date(m.created_at).toISOString(), role: String(m.role), text: String(m.content ?? "") })),

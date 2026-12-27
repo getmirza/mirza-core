@@ -3,6 +3,7 @@
  * messenger; every call here carries a grant it signed for one user and chat,
  * so the agent can act for, charge and write to that user only.
  */
+import { DOC } from "./library.ts";
 import type { Delivery, Shown } from "./outputs.ts";
 
 export class BotError extends Error {
@@ -44,15 +45,16 @@ export class Bot implements Delivery {
   }
 
   /** The text of a message or result of this chat; ids are the messenger's. */
-  async message(id: string): Promise<{ title: string; text: string; task_uid: string } | null> {
+  async message(id: string): Promise<{ title: string; text: string; task_uid: string; file_id?: string } | null> {
     try { return (await (await this.call("GET", `/message/${encodeURIComponent(id)}`)).json()) as any; }
     catch (e) { if (e instanceof BotError && e.status === 404) return null; throw e; }
   }
 
   async action(name: string, args: Record<string, string>): Promise<any> { return (await this.call("POST", "/action", { name, args })).json(); }
 
-  async rename(id: string, title: string): Promise<void> { await this.call("PATCH", `/engine/library/sources/${id}`, { title }); }
-  async remove(id: string): Promise<void> { await this.call("DELETE", `/engine/library/sources/${id}`); }
+  private place(id: string): string { return id.startsWith(DOC) ? `/document/${id.slice(DOC.length)}` : `/engine/library/sources/${id}`; }
+  async rename(id: string, title: string): Promise<void> { await this.call("PATCH", this.place(id), { title }); }
+  async remove(id: string): Promise<void> { await this.call("DELETE", this.place(id)); }
 
   /** A chat call without tools of ours: the engine then searches the web by itself. */
   async search(question: string, model: string): Promise<string> {

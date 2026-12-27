@@ -27,6 +27,8 @@ const server = Bun.serve({
       return new Response(`data: ${JSON.stringify(piece)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
     }
     if (path === "GET /message/55") return Response.json({ id: "m55", title: "جزوه", text: "متن کامل جزوه", task_uid: "job1" });
+    if (path === "GET /message/57") return Response.json({ id: "m57", title: "باغ", text: "متن", task_uid: "", file_id: "doc-7" });
+    if (path.endsWith("/document/7")) return new Response(null, { status: 204 });
     if (path === "POST /action") return Response.json({ shown: true });
     if (path === "POST /send") return Response.json({ message_id: "900" });
     if (path.startsWith("DELETE /engine/library/sources/")) return new Response(null, { status: removeStatus });
@@ -39,7 +41,7 @@ const file = (id: string) => ({ id, title: `فایل ${id}`, kind: "recording", 
 let refreshed = 0;
 const base: Library = {
   list: async () => [file("s1")], search: async () => [], history: async () => [],
-  read: async () => null, find: async (id) => (id === "s1" ? file("s1") : null),
+  read: async () => null, find: async (id) => (id === "s1" || id === "doc-7" ? file(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
   file: async (id) => id, byTask: async (uid) => (uid === "job1" ? "s1" : undefined), refresh: () => { refreshed++; },
 };
@@ -49,7 +51,7 @@ beforeEach(async () => { calls = []; model = []; removeStatus = 204; refreshed =
 async function make() {
   const url = server.url.href.replace(/\/$/, "");
   const bot = new Bot(url, "grant1"), lib = withMessages(base, (id) => bot.message(id));
-  const outputs = new Outputs(dir, "u", "t", lib, new Toolkit(url, bot.auth), bot, 1), shelf = new Shelf(`${dir}/r.json`, lib, bot);
+  const outputs = new Outputs(dir, "u", "t", lib, new Toolkit(url, bot.auth), bot, 1), shelf = new Shelf(`${dir}/r.json`, lib, bot, (id) => (id === "o1" ? "s1" : undefined));
   await outputs.open();
   const models = chatModels(`${url}/llm`, "UNUSED", [{ id: "m", input: 1, output: 1, cacheRead: 1 }]);
   return { bot, lib, outputs, shelf, chat: new Chat(models, { lib, outputs, shelf, bot, model: "m" }, new SessionStore(dir, "u"), "u", () => bot.grant) };
@@ -116,6 +118,7 @@ test("a file is removed only after the user's tap, once, and the agent hears of 
   await (shelf as any).edit({ action: "remove", ids: ["m55"] });
   expect(calls.at(-1)!.body.text).toContain("۱۴۰۵");
   await expect((shelf as any).edit({ action: "remove", ids: ["m56"] })).rejects.toThrow("only files");
+  await expect((shelf as any).edit({ action: "rename", ids: ["o1"], title: "نو" })).rejects.toThrow("use s1 here");
 });
 
 test("a removal that failed is said to have failed", async () => {
@@ -152,4 +155,14 @@ test("a long session is summarized after the answer, before the next message", a
   expect((await chat.say(msg("سلام"))).text).toBe("باشه");
   await chat.say(msg("ادامه"));
   expect(JSON.stringify(asked()[2].messages)).toContain("خلاصه‌ی قبلی");
+});
+
+test("a file the bot read itself is renamed and removed through its message", async () => {
+  const { shelf, chat } = await make();
+  model = [{ tool: "library_edit", args: { action: "rename", ids: ["m57"], title: "نو" } }, "شد", { tool: "library_edit", args: { action: "remove", ids: ["m57"] } }, "بزن"];
+  await chat.say(msg("اسمش نو"));
+  await chat.say(msg("حذفش کن"));
+  const { question } = calls.find((c) => c.path === "POST /send")!.body;
+  await shelf.answer(question, true);
+  expect(calls.filter((c) => c.path.includes("/document/")).map((c) => [c.path, c.body])).toEqual([["PATCH /document/7", { title: "نو" }], ["DELETE /document/7", null]]);
 });

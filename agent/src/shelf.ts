@@ -12,7 +12,7 @@ interface Removal { id: string; at: string; files: { id: string; title: string; 
 export class Shelf {
   private asked: Removal[] = [];
   replyTo?: string;
-  constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">) {}
+  constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">, private madeFrom: (id: string) => string | undefined = () => undefined) {}
 
   async open(): Promise<void> {
     const f = Bun.file(this.file);
@@ -41,6 +41,8 @@ export class Shelf {
 
   private async edit(a: { action: string; ids: string[]; title?: string }): Promise<string> {
     const found = await Promise.all([...new Set(await Promise.all(a.ids.map((id) => this.lib.file(id))))].map((id) => (id ? this.lib.find(id) : null)));
+    const origin = a.ids.map((id) => this.madeFrom(id)).find(Boolean);
+    if (origin) throw new Error(`a made file is not kept in the library. Another name for it: make_output again with title and source ${origin}. If the user may mean the file it was made from, use ${origin} here`);
     if (found.some((f) => !f)) throw new Error("only files of the library; take their ids from library_list or library_search");
     const files = found.map((f) => ({ id: f!.id, title: f!.title, day: withPersianDate(f!).persian_date }));
     if (a.action === "rename") {

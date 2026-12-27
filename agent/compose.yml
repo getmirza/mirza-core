@@ -1,22 +1,60 @@
-# The agent behind the Mirza bot. No public port. Secrets: ~/.config/mirza/agent.env (never in git).
+# The agent on the TEST bot (@mdfier_bot), owner only. The main bot (mirza-bot-app-1) is not
+# part of this file and must not point here until the owner has tested it and says so.
+# Secrets are in ~/.config/mirza (mode 600), never in git.
 name: mirza-agent
+x-common: &common
+  restart: unless-stopped
+  mem_limit: 1g
+  networks: [mongo-net]
+  labels: { traefik.enable: "false" }
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
 services:
   agent:
-    image: mirza-agent:0.3.1
+    <<: *common
+    image: mirza-agent:0.3.2
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:
       AGENT_MODEL: mirza-chat
-      BOT_URL: http://mirza-bot-app-1:8000/api/bot/v1/agent
+      BOT_URL: http://mirza-agent-test-bot:8000/api/bot/v1/agent
+      BOT_DBS: mirza-bot-agent-test,mirza-bot # reads both, so the chat from before stays known
       DATA_DIR: /app/data
     volumes: [session:/app/data]
     networks: { mongo-net: { aliases: [mirza-agent] } }
-    restart: unless-stopped
-    mem_limit: 1g
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://localhost:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
       interval: 30s
       timeout: 5s
-    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
-volumes: { session: {} }
+  # A second copy of mirza-bot (branch feature/agent-core) with its own token, database, Redis
+  # number and files. Needs no webhook on the token: mdfier-app-1 sets one when it starts, and
+  # would then answer too (delete it again with the Bot API's deleteWebhook).
+  test-bot:
+    <<: *common
+    image: mirza-bot-agent-test:0.3.4-2
+    container_name: mirza-agent-test-bot
+    env_file: ${HOME}/.config/mirza/agent-test-bot.env # tokens, service keys, ONLY_MESSENGER_IDS, AGENT_*
+    environment:
+      PROJECT_NAME: mirza-bot-agent-test # the database name
+      REDIS_URI: redis://redis:6379/5
+      INTERNAL_WEBHOOK_ORIGIN: http://mirza-agent-test-bot:8000
+      AGENT_CORE_URL: http://mirza-agent:8080
+      TELEGRAM_BOT_NAME: mdfier_bot
+      TELEGRAM_BOT_URL: https://t.me/mdfier_bot
+      SENTRY_ENVIRONMENT: agent-test
+      # Nothing for admins or the public from here.
+      ADMIN_CHAT_ID: ""
+      BALE_ADMIN_CHAT_ID: ""
+      BALE_BOT_TOKEN: ""
+      OUTREACH_ENABLED: "false"
+      BLOG_AUTOMATION_TOKEN: ""
+      MIRZA_EVENTS_API_KEY: ""
+      PURCHASE_NOTIFY_API_KEY: ""
+      RELEASE_NOTIFY_API_KEY: ""
+    volumes: [bot-sessions:/app/sessions, bot-logs:/app/logs]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/bot/v1/health', timeout=5)"]
+      interval: 1m
+      timeout: 10s
+      start_period: 30s
+volumes: { session: {}, bot-sessions: {}, bot-logs: {} }
 networks: { mongo-net: { external: true } }

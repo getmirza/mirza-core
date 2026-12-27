@@ -62,10 +62,13 @@ test("a written output is made once, delivered, then reused for another format w
   await o.request({ source: "s1", kind: "summary", format: "pdf" });
   await o.idle();
   expect(sent[1]).toBe("document:خلاصه - فایل s1.pdf:%PDF-fake");
+  await o.request({ source: "s1", kind: "summary", title: "نام نو" }); // only another name: the same format, no new charge
+  await o.idle();
+  expect(sent[2]).toBe("document:خلاصه - نام نو.pdf:%PDF-fake");
   expect(count("POST /promptic")).toBe(1);
   expect(calls.find((c) => c.path === "POST /promptic")!.body.meta_data.timed_source_uid).toBe("job1");
   expect(o.news().text).toContain("o1 summary");
-  await o.told(["o1", "o2"]);
+  await o.told(["o1", "o2", "o3"]);
   expect(o.news().text).toBe("");
   expect((await o.read("o1"))!.text).toContain("نکته");
   await o.request({ source: "s1", kind: "summary", again: true });

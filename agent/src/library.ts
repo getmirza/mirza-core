@@ -5,7 +5,7 @@ export interface Source {
   kind: string;
   date: string;
   minutes?: number;
-  state: string;
+  state: string; file_type?: string;
 }
 export interface Passage {
   id: string;
@@ -31,11 +31,14 @@ export interface Library {
   history(query: string, limit: number): Promise<{ date: string; role: string; text: string }[]>;
 }
 
+/** Ids of files the bot itself keeps start with this; the others are the engine's. */
+export const DOC = "doc-";
+
 /** Lets the ids of chat messages (m12) work wherever a file id does. */
-export function withMessages(lib: Library, message: (id: string) => Promise<{ title: string; text: string; task_uid: string } | null>): Library {
+export function withMessages(lib: Library, message: (id: string) => Promise<{ title: string; text: string; task_uid: string; file_id?: string } | null>): Library {
   const get = async (id: string) => (/^m\w+$/.test(id) ? await message(id.slice(1)) : null);
   const source = (id: string, title: string): Source => ({ id, title: title || "پیام", kind: "message", date: new Date().toISOString(), state: "text_ready" });
-  const file = async (id: string) => { const m = await get(id); return m ? (m.task_uid ? lib.byTask(m.task_uid) : undefined) : id; };
+  const file = async (id: string) => { const m = await get(id); return m ? m.file_id || (m.task_uid ? lib.byTask(m.task_uid) : undefined) : id; };
   return {
     ...lib,
     file,
