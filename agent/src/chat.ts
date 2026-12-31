@@ -6,7 +6,7 @@ import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, newId, titleOf, trimOldTools, type Talk } from "./session.ts";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.7.1";
 const TURN_TIMEOUT_MS = 90_000;
 const LEARN_FROM = 15; // characters: «سلام» and «بله» show nothing
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
