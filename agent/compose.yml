@@ -11,7 +11,7 @@ x-common: &common
 services:
   agent:
     <<: *common
-    image: mirza-agent:0.7.0
+    image: mirza-agent:0.7.0-3
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:
@@ -29,12 +29,12 @@ services:
       test: ["CMD", "bun", "-e", "fetch('http://localhost:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
       interval: 30s
       timeout: 5s
-  # A second copy of mirza-bot (branch feature/agent-core) with its own token, database, Redis
+  # A second copy of mirza-bot (branch feature/agent-live) with its own token, database, Redis
   # number and files. Needs no webhook on the token: mdfier-app-1 sets one when it starts, and
   # would then answer too (delete it again with the Bot API's deleteWebhook).
   test-bot:
     <<: *common
-    image: mirza-bot-agent-test:0.4.0-1
+    image: mirza-bot-agent-test:0.4.0-3
     container_name: mirza-agent-test-bot
     env_file: ${HOME}/.config/mirza/agent-test-bot.env # tokens, service keys, ONLY_MESSENGER_IDS, AGENT_*
     environment:

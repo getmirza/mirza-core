@@ -6,6 +6,8 @@ import { agentTools, withPersianDate, type Hands } from "./tools.ts";
 export const MAX_STEPS = 8;
 /** Tools whose results are words of others, or old words that could be. */
 const TEXTS = new Set(["library_search", "library_read", "web_search", "chat_history"]);
+/** The user's own words for keeping or dropping something about them. */
+const OWN_WISH = /یاد|خاطر|حافظه|فراموش|همیشه|هیچ.?وقت|هرگز|دیگه|دیگر|این به بعد|remember|forget|always|never|from now on|memory/i;
 const holdsText = (messages: any[]) => messages.some((m) => m.role === "toolResult" && TEXTS.has(m.toolName));
 
 export const PROMPT = `You are Mirza (میرزا), a personal assistant inside a Persian messenger bot. The user's voices, videos, documents and links are saved as text in their library, and the talk goes on from day to day until they start a new one (chats).
@@ -69,7 +71,7 @@ export function makeAgent(models: ReturnType<typeof chatModels>, hands: Hands, m
   });
   const before = messages.slice(Math.max(0, messages.findLastIndex((m: any) => m.role === "user"))); // the last turn is still in view whole
   agent.subscribe((e: any) => {
-    if (e.type === "agent_start") { steps = 0; hands.wants.foreign = !!hands.outputs.turn.forwarded; hands.wants.readText = holdsText(before) || hands.wants.foreign; }
+    if (e.type === "agent_start") { steps = 0; hands.wants.foreign = !!hands.outputs.turn.forwarded; hands.wants.readText = holdsText(before) || hands.wants.foreign; hands.wants.near = (holdsText(before) || !!hands.outputs.turn.reply) && !OWN_WISH.test(hands.outputs.turn.text ?? ""); }
     // From the next step on; a note made together with the search was written before the text was seen.
     if (e.type === "turn_end" && holdsText(e.toolResults ?? [])) hands.wants.readText = hands.wants.foreign = true;
   });

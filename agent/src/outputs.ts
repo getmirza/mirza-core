@@ -5,7 +5,7 @@
  */
 import { mkdir, rename, rm } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { paying, payWith } from "./bot.ts";
+import { BotError, paying, payWith } from "./bot.ts";
 import type { Library, Source } from "./library.ts";
 import { EngineError, type EngineFile, type TaskRef, type Toolkit } from "./toolkit.ts";
 
@@ -27,6 +27,7 @@ const EXT: Record<string, string> = { markdown: "md", voice: "mp3", audio: "mp3"
 const CHAT_CHARS = 8_000; // longer text goes out as a PDF
 const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
 const CONFIRM_MS = 60 * 60_000;
+const SEND_MS = 6 * 60 * 60_000;
 const KEEP_MS = 60 * 24 * 60 * 60_000;
 const MAX_WAITING = 12;
 const PARALLEL = 3;
@@ -70,7 +71,7 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean; forwarded?: boolean } = { trace: "", lastAnswer: "" };
+  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean; forwarded?: boolean; reply?: boolean } = { trace: "", lastAnswer: "" };
 
   /** Told when an output of a standing order could not be paid. */
   onBroke?: (run: string) => Promise<void>;
@@ -358,8 +359,13 @@ export class Outputs {
     });
   }
   private async deliver(go: () => Promise<unknown>): Promise<void> {
-    for (let i = 0; ; i++) {
-      try { await go(); return; } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(this.retryMs * 4 ** i); }
+    for (let i = 0, until = Date.now() + SEND_MS; ; i++) {
+      try { await go(); return; } catch (e) {
+        // While the bot is away the paid result waits for it; other failures are of this message.
+        const away = e instanceof BotError && e.away && Date.now() < until;
+        if (i >= 2 && !away) throw new EngineError("send_failed");
+        await Bun.sleep(this.retryMs * Math.min(4 ** i, 30));
+      }
     }
   }
 

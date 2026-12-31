@@ -29,6 +29,8 @@ export class Wants {
   readText = false;
   /** Read in this very turn, or the message is someone else's: then notes and settings stay as they are too. */
   foreign = false;
+  /** Such words are still in view (the turn before, a replied message), and the user's own message does not speak of remembering. */
+  near = false;
   constructor(private file: string, private now = () => Date.now()) {}
   async open(): Promise<void> {
     const f = Bun.file(this.file);

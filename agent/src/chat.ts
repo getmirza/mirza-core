@@ -104,7 +104,7 @@ export class Chat {
     const head: any[] = saved.summary ? [{ role: "user", content: `[Summary of the earlier chat]\n${saved.summary}`, timestamp: 0 }] : [];
     const app = isApp(m.message_id);
     if (app) this.hands.lib.refresh(); // what was just recorded in the app is what the user asks about
-    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app, run: m.run, forwarded: m.forwarded };
+    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app, run: m.run, forwarded: m.forwarded, reply: !!m.reply };
     this.shelf.replyTo = standing.replyTo = m.message_id;
     standing.running = order;
     this.hands.talks.next = undefined;

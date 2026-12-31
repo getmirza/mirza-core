@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Library } from "./library.ts";
 import { Outputs } from "./outputs.ts";
+import { BotError } from "./bot.ts";
 import { momentTimes, speechParts, Toolkit } from "./toolkit.ts";
 
 /** A stand-in for the bot's routes to the engines, on real HTTP. */
@@ -43,15 +44,16 @@ const lib: Library = {
   find: async (id) => (id === "s1" || id === "d1" ? src(id) : null),
   task: async (id) => (id === "s1" ? { type: "transcribe", uid: "job1" } : undefined),
 };
+let botAway = 0;
 let sent: string[] = [], dir = "";
 const out = {
-  text: async (t: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); return "901"; },
+  text: async (t: string) => { if (botAway-- > 0) throw new BotError(0); if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`text:${t}`); return "901"; },
   file: async (b: Uint8Array, name: string, kind: string) => { if (sendDown-- > 0) throw new Error("telegram down"); sent.push(`${kind}:${name}:${new TextDecoder().decode(b)}`); return "902"; },
   confirm: async (_q: string, id: string) => { sent.push(`confirm:${id}`); return "903"; },
 };
 const make = async (d = dir) => { const o = new Outputs(d, "u", "t", lib, new Toolkit(base, () => ({ authorization: "Bearer grant" })), out, 1); await o.open(); o.turn = { trace: "tr", lastAnswer: "پاسخ قبلی", replyTo: "7" }; return o; };
 const count = (p: string) => calls.filter((c) => c.path === p).length;
-beforeEach(async () => { calls = []; sent = []; quota = false; sendDown = 0; clipStatus = 200; ttsFail = ""; ttsN = 0; polls = 0; convertStatus = 200; down = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
+beforeEach(async () => { botAway = 0; calls = []; sent = []; quota = false; sendDown = 0; clipStatus = 200; ttsFail = ""; ttsN = 0; polls = 0; convertStatus = 200; down = 0; dir = await mkdtemp(`${tmpdir()}/mirza-`); });
 
 test("a written output is made once, delivered, then reused for another format without a new charge", async () => {
   const o = await make();
@@ -267,3 +269,25 @@ test("one message cannot start more than five outputs", async () => {
   await o.request({ text: "ششم", kind: "as_is" });
   await o.idle();
 });
+
+test("a paid result waits for the bot while it is away, and is sent once", async () => {
+  botAway = 12; // much longer than three tries
+  const o = await make();
+  await o.request({ source: "s1", kind: "summary" });
+  await o.idle();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("نکته");
+  expect(o.news().text).toContain("delivered");
+  expect(count("POST /promptic")).toBe(1);
+}, 20_000);
+
+test("an engine is asked again only when nothing reached the bot", async () => {
+  const free = Bun.serve({ port: 0, fetch: () => new Response() }), port = free.port;
+  await free.stop(true);
+  let n = 0;
+  const later = Bun.sleep(300).then(() => Bun.serve({ port, fetch: () => { n++; return Response.json({ uid: "x" }); } }));
+  expect(await new Toolkit(`http://localhost:${port}`, () => ({})).startText("summarize", "م", "auto", undefined, "t")).toBe("x");
+  expect(n).toBe(1);
+  await (await later).stop(true);
+  await expect(new Toolkit(`http://localhost:${port}`, () => ({}), 0).startText("summarize", "م", "auto", undefined, "t")).rejects.toThrow("unreachable");
+}, 20_000);

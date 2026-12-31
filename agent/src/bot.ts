@@ -16,6 +16,8 @@ export const payWith = <T>(grant: string | undefined, go: () => T): T => (grant 
 
 export class BotError extends Error {
   constructor(public status: number) { super(`bot_${status || "unreachable"}`); }
+  /** The bot is away (a restart, a deploy, no messenger yet), so nothing was sent. After a timeout it may have been. */
+  get away(): boolean { return [0, 502, 503, 504].includes(this.status); }
 }
 
 export class Bot implements Delivery {
@@ -35,7 +37,7 @@ export class Bot implements Delivery {
         headers: { ...this.auth(), "content-type": raw ? "application/octet-stream" : "application/json", ...headers },
         ...(body ? { body: raw ? (body as BodyInit) : JSON.stringify(body) } : {}),
       });
-    } catch { throw new BotError(0); }
+    } catch (e) { throw new BotError((e as Error).name === "TimeoutError" ? 408 : 0); }
     if (!res.ok) throw new BotError(res.status);
     return res;
   }
