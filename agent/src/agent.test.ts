@@ -41,6 +41,6 @@ test("a file without text is found by its title", () => {
 });
 
 test("a size complaint gets the facts, other words do not", () => {
-  for (const t of ["فایلم حجمش زیاده", "الان فایل برات فرستادم گفتی حجمش زیاده", "حجم فایل بیشتر از حد مجازه", "می‌گه فایل خیلی بزرگه", "my file is too large"]) expect(tooBig(t)).toStartWith("[Too big");
-  for (const t of ["جلسه‌ی دیروز رو خلاصه کن", "کارهای زیادی مونده", "x".repeat(400) + "حجمش زیاده"]) expect(tooBig(t)).toBe("");
+  for (const t of ["فایلم حجمش زیاده", "الان فایل برات فرستادم گفتی حجمش زیاده", "حجم فایل بیشتر از حد مجازه", "می‌گه فایل خیلی بزرگه", "فایلم حجم زیادی داره نمی‌ره", "ویسم خیلی سنگینه", "my file is too large"]) expect(tooBig(t)).toStartWith("[Too big");
+  for (const t of ["جلسه‌ی دیروز رو خلاصه کن", "کارهای زیادی مونده", "یه مشکل خیلی بزرگ با همکارم دارم", "حجم فروش این ماه بیشتر شد؟", "حجم کارم زیاده", "x".repeat(400) + "حجمش زیاده"]) expect(tooBig(t)).toBe("");
 });

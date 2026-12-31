@@ -56,7 +56,8 @@ export function stamp(now = new Date()): string {
   return `[${iso} Tehran, ${withPersianDate({ date: now.toISOString() }).persian_date}]`;
 }
 
-const TOO_BIG = /(حجم|سایز)\S*[^.؟?!\n]{0,30}(زیاد|بالا|بزرگ|سنگین|بیشتر)|(زیادی|خیلی) (بزرگ|سنگین)|too (big|large)/i;
+const FILE = "(?:فایل|ویس|صدا|صوت|ویدیو|ویدئو|فیلم|ضبط|پی‌?دی‌?اف)";
+const TOO_BIG = new RegExp(`(?:حجمش|حجمشون|سایزش|(?:حجم|سایز) (?:این |اون )?${FILE})[^.؟?!\\n]{0,30}(?:زیاد|بالا|بزرگ|سنگین|بیشتر)|${FILE}[^.؟?!\\n]{0,25}(?:بزرگ|سنگین|حجیم|پرحجم|حجم[^ ]* (?:زیاد|بالا))|(?:file|audio|voice|video|recording)[^.?!\\n]{0,30}too (?:big|large)`, "i");
 /** A user stuck at the messenger's own size limit: no file and no trace of it reaches the bot, so the model cannot know. */
 export function tooBig(text: string): string {
   if (text.length > 300 || !TOO_BIG.test(text)) return "";
