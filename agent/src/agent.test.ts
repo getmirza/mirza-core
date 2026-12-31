@@ -1,3 +1,4 @@
+import { tooBig } from "./agent";
 import { expect, test } from "bun:test";
 import { pieces, rank } from "./library.ts";
 import { cutPoint, trimOldTools } from "./session.ts";
@@ -37,4 +38,9 @@ test("compaction cuts at a user turn and keeps the newest one", () => {
 test("a file without text is found by its title", () => {
   const source = { id: "x", title: "جزوه‌ی فیزیک", kind: "document", date: "2026-12-01", state: "no_text" };
   expect(rank(pieces(source, ""), "جزوه فیزیک", 3).map((p) => p.id)).toEqual(["x"]);
+});
+
+test("a size complaint gets the facts, other words do not", () => {
+  for (const t of ["فایلم حجمش زیاده", "الان فایل برات فرستادم گفتی حجمش زیاده", "حجم فایل بیشتر از حد مجازه", "می‌گه فایل خیلی بزرگه", "فایلم حجم زیادی داره نمی‌ره", "ویسم خیلی سنگینه", "my file is too large"]) expect(tooBig(t)).toStartWith("[Too big");
+  for (const t of ["جلسه‌ی دیروز رو خلاصه کن", "کارهای زیادی مونده", "یه مشکل خیلی بزرگ با همکارم دارم", "حجم فروش این ماه بیشتر شد؟", "حجم کارم زیاده", "x".repeat(400) + "حجمش زیاده"]) expect(tooBig(t)).toBe("");
 });

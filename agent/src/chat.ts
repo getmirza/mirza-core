@@ -1,12 +1,12 @@
 /** One user turn: load the session, run the agent, compact when long, record what happened. */
-import { chatModels, lastText, makeAgent, stamp } from "./agent.ts";
+import { chatModels, lastText, makeAgent, stamp, tooBig } from "./agent.ts";
 import { payWith } from "./bot.ts";
 import type { Shelf } from "./shelf.ts";
 import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
 import { cutPoint, SessionStore, newId, titleOf, trimOldTools, type Talk } from "./session.ts";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.7.1";
 const TURN_TIMEOUT_MS = 90_000;
 const LEARN_FROM = 15; // characters: «سلام» and «بله» show nothing
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
@@ -112,6 +112,7 @@ export class Chat {
     this.shelf.only = order ? (order.file ?? "") : undefined;
     const agent = makeAgent(this.models, this.hands, [...head, ...saved.messages], this.actor, m.notes, this.key);
     const news = outputs.news(), changed = this.shelf.news(), orders = standing.news();
+    const size = order || m.forwarded || app ? "" : tooBig(text);
     let touched = false; // also when the time ran out in the middle of a tool, which then has no result
     const steps: Step[] = [], open = new Map<string, Step>();
     this.now = { ref: m.message_id, steps };
@@ -129,7 +130,7 @@ export class Chat {
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${m.forwarded ? FORWARDED : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${m.forwarded ? FORWARDED : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${size}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     this.now = null;
     standing.running = null;
@@ -149,7 +150,7 @@ export class Chat {
     const sum = (f: (u: any) => number) => replies.reduce((s, m) => s + f(m.usage), 0);
     // Counts only: no message text, titles or search words.
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.turn", trace, actor: this.actor, surface: app ? "app" : "bot", standing: !!order, skipped, version: VERSION, model: this.hands.model,
+      at: new Date().toISOString(), event: "agent.turn", too_big: !!size, trace, actor: this.actor, surface: app ? "app" : "bot", standing: !!order, skipped, version: VERSION, model: this.hands.model,
       status: failure ? "failed" : "ok", reason, ms: Date.now() - started, calls: replies.length,
       tools, replied: !!m.reply, wants: this.hands.wants.list().length,
       input: sum((u) => u.input), cached: sum((u) => u.cacheRead), cache_write: sum((u) => u.cacheWrite), output: sum((u) => u.output), usd: +sum((u) => u.cost.total).toFixed(6),

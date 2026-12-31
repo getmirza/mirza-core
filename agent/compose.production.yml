@@ -9,7 +9,7 @@
 name: mirza-agent-live
 services:
   agent:
-    image: mirza-agent:0.7.0-5
+    image: mirza-agent:0.7.1
     restart: unless-stopped
     mem_limit: 2g
     env_file: ${HOME}/.config/mirza/agent-live.env # AGENT_CORE_KEY, MONGO_URI
