@@ -1,5 +1,5 @@
 /** One user turn: load the session, run the agent, compact when long, record what happened. */
-import { chatModels, lastText, makeAgent, stamp } from "./agent.ts";
+import { chatModels, lastText, makeAgent, stamp, tooBig } from "./agent.ts";
 import { payWith } from "./bot.ts";
 import type { Shelf } from "./shelf.ts";
 import { isApp } from "./outputs.ts";
@@ -129,7 +129,7 @@ export class Chat {
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${m.forwarded ? FORWARDED : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${m.forwarded ? FORWARDED : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${order || m.forwarded ? "" : tooBig(text)}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     this.now = null;
     standing.running = null;
