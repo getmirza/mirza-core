@@ -7,7 +7,7 @@ export const MAX_STEPS = 8;
 /** Tools whose results are words of others, or old words that could be. */
 const TEXTS = new Set(["library_search", "library_read", "web_search", "chat_history"]);
 /** The user's own words for keeping or dropping something about them. */
-export const OWN_WISH = /(?<!\p{L})یاد(?:ت|م|ش|تان|تون)?(?!\p{L})|خاطر(?:ت| ?بسپار)|حافظه|فراموش|همیشه|هیچ.?وقت|هرگز|این به بعد|remember|forget|always|never|from now on|memory/iu;
+export const OWN_WISH = /(?<!\p{L})[یي]اد(?:ت|م|ش|تان|تون)?(?!\p{L})|خاطر(?:ت|[ \u200c]?(?:بسپ|داشته))|حافظه|فراموش|همیشه|هیچ.?وقت|هرگز|این به بعد|remember|forget|always|never|from now on|memory/iu;
 const holdsText = (messages: any[]) => messages.some((m) => m.role === "toolResult" && TEXTS.has(m.toolName));
 
 export const PROMPT = `You are Mirza (میرزا), a personal assistant inside a Persian messenger bot. The user's voices, videos, documents and links are saved as text in their library, and the talk goes on from day to day until they start a new one (chats).
