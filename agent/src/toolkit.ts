@@ -6,6 +6,9 @@ export class EngineError extends Error {
 }
 
 const POLL_MS = 1_500;
+const AWAY_MS = 5 * 60_000; // a restart of the bot, with room
+/** No connection was made, so nothing was asked and it is safe to ask again. */
+const notAsked = (e: unknown) => ["ConnectionRefused", "FailedToOpenSocket", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes((e as any)?.code);
 const TEXT_WAIT_MS = 30 * 60_000;
 const VIDEO_WAIT_MS = 45 * 60_000; // the engine cuts one video at a time, so a request may also wait its turn
 const PART_CHARS = 1_500; // one speech request, as in mirza-bot listen.py
@@ -14,17 +17,20 @@ export interface TaskRef { type: "transcribe" | "youtube"; uid: string }
 export interface EngineFile { bytes: Uint8Array; amount: number }
 
 export class Toolkit {
-  constructor(private base: string, private auth: () => Record<string, string>) {}
+  constructor(private base: string, private auth: () => Record<string, string>, private awayMs = AWAY_MS) {}
 
   private async call(method: string, path: string, trace: string, body?: object, ms = 60_000): Promise<any> {
-    let res: Response;
-    try {
+    let res: Response | undefined;
+    for (const until = Date.now() + this.awayMs; !res;) try {
       res = await fetch(`${this.base}/engine${path}`, {
         method, signal: AbortSignal.timeout(ms), timeout: false, // Bun stops at 5 minutes otherwise
         headers: { ...this.auth(), "x-trace-id": trace, "content-type": "application/json" },
         ...(body ? { body: JSON.stringify(body) } : {}),
       } as RequestInit);
-    } catch (e) { throw new EngineError((e as Error).name === "TimeoutError" ? "timeout" : "unreachable"); }
+    } catch (e) {
+      if (!notAsked(e) || Date.now() > until) throw new EngineError((e as Error).name === "TimeoutError" ? "timeout" : "unreachable");
+      await Bun.sleep(2_000);
+    }
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new EngineError(String(data.error_code ?? data.error?.code ?? data.error ?? `http_${res.status}`).slice(0, 64), res.status);
     return data;
@@ -128,11 +134,11 @@ export class Toolkit {
   /** `ref` is the bot's signed reference to a file an engine just made. */
   private async fetchFile(ref?: string): Promise<Uint8Array> {
     if (!ref) throw new EngineError("no_file");
-    for (let i = 0; ; i++) {
+    for (let i = 0, until = Date.now() + this.awayMs; ; i++) {
       const res = await fetch(`${this.base}/file`, { headers: { ...this.auth(), "x-file-ref": ref }, signal: AbortSignal.timeout(300_000) }).catch(() => null);
       if (res?.ok) return new Uint8Array(await res.arrayBuffer());
-      if (i === 2 || (res && res.status < 500)) throw new EngineError("file_unavailable", res?.status);
-      await Bun.sleep(1_000 * 2 ** i);
+      if ((i >= 2 && (res || Date.now() > until)) || (res && res.status < 500)) throw new EngineError("file_unavailable", res?.status);
+      await Bun.sleep(1_000 * 2 ** Math.min(i, 3));
     }
   }
 }

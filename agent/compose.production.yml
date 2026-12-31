@@ -1,0 +1,35 @@
+# The agent of the MAIN bot (mirza-bot-app-1). Its own data and network name; the trial is compose.yml.
+#   docker compose -p mirza-agent-live -f compose.production.yml up -d --no-build
+# On, in mirza-bot/.env: AGENT_CORE_URL=http://mirza-agent-live:8080, AGENT_CORE_KEY (same as here),
+# AGENT_GRANT_SECRET, AGENT_CORE_USERS=* (or a list of user ids); then the same "up -d" as below.
+# Off: empty AGENT_CORE_USERS, then in the hub: docker compose --profile bot up -d --no-deps --no-build mirza-bot
+# (a plain "docker restart" keeps the old value), and see that it is empty in the container.
+# Everyone is back on the old path. Runs of standing orders that fall due meanwhile are lost, not made up.
+# Leave this container and the other three values as they are for a day: work already paid for still arrives.
+name: mirza-agent-live
+services:
+  agent:
+    image: mirza-agent:0.7.0-5
+    restart: unless-stopped
+    mem_limit: 2g
+    env_file: ${HOME}/.config/mirza/agent-live.env # AGENT_CORE_KEY, MONGO_URI
+    environment:
+      AGENT_MODEL: mirza-chat
+      BOT_URL: http://mirza-bot-app-1:8000/api/bot/v1/agent
+      BOT_DBS: mirza-bot
+      DATA_DIR: /app/data
+      SKILLS_DIR: /app/skills
+      LEARN_WANTS: "off" # a second paid model call per message, which the user does not see
+    volumes:
+      - data:/app/data
+      # Its own folder: a skill is tried on the test bot before everyone gets it.
+      - ${HOME}/.local/share/mirza-agent-live/skills:/app/skills:ro
+    networks: { mongo-net: { aliases: [mirza-agent-live] } }
+    labels: { traefik.enable: "false" }
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://localhost:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 30s
+      timeout: 5s
+volumes: { data: {} }
+networks: { mongo-net: { external: true } }

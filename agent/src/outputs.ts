@@ -5,6 +5,7 @@
  */
 import { mkdir, rename, rm } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { BotError, paying, payWith } from "./bot.ts";
 import type { Library, Source } from "./library.ts";
 import { EngineError, type EngineFile, type TaskRef, type Toolkit } from "./toolkit.ts";
 
@@ -26,8 +27,11 @@ const EXT: Record<string, string> = { markdown: "md", voice: "mp3", audio: "mp3"
 const CHAT_CHARS = 8_000; // longer text goes out as a PDF
 const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
 const CONFIRM_MS = 60 * 60_000;
+const SEND_MS = 6 * 60 * 60_000;
+const KEEP_MS = 60 * 24 * 60 * 60_000;
 const MAX_WAITING = 12;
 const PARALLEL = 3;
+const MAX_PER_RUN = 2; // of a standing order: nobody is there to stop it
 const MAX_PER_MESSAGE = 5; // a file or a loop must not spend the user's coins on its own
 /** Work that may be charged again if repeated: after a restart the user is told instead. */
 const PAID_ONCE = new Set<Kind>(["voice", "subtitled_video", "highlight_clip"]);
@@ -36,7 +40,7 @@ export interface Job {
   id: string; at: string; key: string; textKey: string; trace: string; kind: Kind; format: Format; language?: string;
   source: string; title: string; name: string; task?: TaskRef; replyTo?: string;
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
-  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; message?: string; reused?: boolean; amount?: number;
+  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; /** The run of a standing order that asked for it. */ run?: string; message?: string; reused?: boolean; amount?: number; said?: string; /** Who pays. */ grant?: string; pruned?: boolean;
 }
 interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
 /** A text that is a result: the bot keeps it, with its buttons. */
@@ -57,6 +61,9 @@ const REASONS: Record<string, string> = {
 };
 export const label = (k: Kind): string => (k in WRITTEN ? WRITTEN[k as keyof typeof WRITTEN][1] : k === "as_is" ? "متن" : MEDIA[k as keyof typeof MEDIA]);
 
+/** Messages of the Qalam app are named app…; a messenger numbers its own. */
+export const isApp = (message?: string): boolean => !!message?.startsWith("app");
+
 export class Outputs {
   private jobs: Job[] = [];
   private running = 0;
@@ -64,7 +71,10 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number } = { trace: "", lastAnswer: "" };
+  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean; forwarded?: boolean; reply?: boolean } = { trace: "", lastAnswer: "" };
+
+  /** Told when an output of a standing order could not be paid. */
+  onBroke?: (run: string) => Promise<void>;
 
   constructor(private dir: string, private actor: string, private version: string, private lib: Library, private engines: Toolkit, private out: Delivery, private retryMs = 1_000) {}
 
@@ -76,6 +86,12 @@ export class Outputs {
   async open(): Promise<void> {
     await mkdir(`${this.dir}/${this.actor}.out`, { recursive: true });
     if (await Bun.file(this.file).exists()) this.jobs = await Bun.file(this.file).json();
+    // Old texts and files leave the disk; the row stays, because ids count the rows.
+    for (const j of this.jobs) {
+      if (!["done", "failed", "declined"].includes(j.state) || Date.now() - Date.parse(j.at) < KEEP_MS || j.pruned) continue;
+      await Promise.all([this.textFile(j.id), this.textFile(`${j.id}.src`), this.made(j.id)].map((f) => rm(f, { force: true })));
+      Object.assign(j, { hasText: false, pruned: true });
+    }
     for (const j of this.jobs.filter((x) => ["queued", "working", "sending"].includes(x.state))) {
       const kept = j.state === "sending" && (await Bun.file(this.made(j.id)).exists());
       const unsure = j.state !== "queued" && !kept && (PAID_ONCE.has(j.kind) || (j.submitted && !j.engineTask && !j.hasText));
@@ -105,8 +121,15 @@ export class Outputs {
     return j ? { source: { id, title: `${label(j.kind)}: ${j.title}`, kind: "output", date: j.at, state: "text_ready" }, text: await Bun.file(this.textFile(id)).text() } : null;
   }
 
+  /** The file an output was made from. */
+  madeFrom(id: string): string | undefined { const s = this.jobs.find((j) => j.id === id)?.source; return s?.startsWith("text:") ? undefined : s; }
+
   /** True for a message this agent delivered itself. */
   sent(message: string): boolean { return this.jobs.some((j) => j.message === message); }
+  /** What is being made for the app, for its page. */
+  making(): { id: string; label: string; title: string }[] {
+    return this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state) && isApp(j.replyTo)).map((j) => ({ id: j.id, label: label(j.kind), title: j.title }));
+  }
   busy(): boolean { return this.running > 0 || this.waiting.length > 0; }
 
   /** What finished since the last turn, for the next user message. Call told() once the agent has answered. */
@@ -125,16 +148,16 @@ export class Outputs {
     return {
       name: "make_output",
       label: "make",
-      description: "Make something from a file and send it to the chat by itself when ready. Use for PDF/Word files, whole-file notes, minutes, quiz, outline, highlights, translation, summary of a long file, voice, subtitles, video. One call per source and kind.",
+      description: "Make something from a file and send it to the chat by itself when ready. Use for PDF/Word files, whole-file notes, minutes, quiz, outline, highlights, translation, summary of a long file, voice, subtitles, video. One call per source and kind: two files are two calls, each with its file id. Never write a quiz, minutes or notes of a file yourself.",
       parameters: {
         type: "object",
         properties: {
-          source: { type: "string", description: "File id, output id, last_answer (your previous reply) or this_message (text the user pasted now)" },
+          source: { type: "string", description: "File id, output id, last_answer (your very last reply; for an earlier answer give its words in text) or this_message (text the user pasted now)" },
           kind: { type: "string", enum: KINDS, description: "as_is = the text unchanged (full transcript, or only a format change)" },
           format: { type: "string", enum: FORMATS, description: "For text kinds, only if the user named one" },
           language: { type: "string", enum: Object.keys(LANGUAGES), description: "Only if the user named one" },
-          text: { type: "string", description: "Instead of source: new Markdown you write for a file" },
-          title: { type: "string", description: "With text, last_answer or this_message" },
+          text: { type: "string", description: "Instead of source: Markdown you write for a file, or words to read aloud" },
+          title: { type: "string", description: "Name of the file: with text, last_answer or this_message, or when the user wants another name for a made file (send it again so)" },
           again: { type: "boolean", description: "Only if the user wants it remade" },
         },
         required: ["kind"],
@@ -167,7 +190,7 @@ export class Outputs {
       const meta = got?.source ?? (await this.lib.find(source));
       if (!meta) throw new Error("no file with this id; use library_list or library_search");
       text = got?.text ?? "";
-      title = this.jobs.find((j) => j.id === source)?.title ?? meta.title;
+      title = a.title?.trim() || (this.jobs.find((j) => j.id === source)?.title ?? meta.title);
       minutes = meta.minutes;
       task = await this.lib.task(source);
     }
@@ -180,20 +203,30 @@ export class Outputs {
 
     const language = kind === "translation" ? a.language ?? otherLanguage(text) : a.language;
     const long = kind === "notes" || kind === "minutes" || (kind === "as_is" && text.length > CHAT_CHARS);
-    const format: Format = kind in MEDIA ? "markdown" : a.format ?? (long ? "pdf" : "chat");
     const textKey = `${source}|${kind}|${language ?? ""}`;
+    const renamed = a.title && !own ? this.jobs.findLast((j) => j.id === source || j.textKey === textKey)?.format : undefined; // another name, same format
+    const format: Format = kind in MEDIA ? "markdown" : a.format ?? renamed ?? (long ? "pdf" : "chat");
     const key = `${textKey}|${format}`;
     const active = this.jobs.find((j) => j.key === key && ["confirm", "queued", "working", "sending"].includes(j.state) && !this.expired(j));
-    if (active) return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };
+    if (active) {
+      // Asked again from the other place (app or messenger): it goes where it was asked last, and so do its buttons.
+      if (isApp(active.replyTo) !== isApp(this.turn.replyTo)) {
+        active.replyTo = this.turn.replyTo;
+        await this.save();
+        if (active.state === "confirm") await this.out.confirm(this.question(active), active.id, active.replyTo);
+      }
+      return { id: active.id, status: active.state === "confirm" ? "still waiting for the user's tap on the yes/no buttons" : "already being made" };
+    }
     if (this.jobs.filter((j) => ["queued", "working", "sending"].includes(j.state)).length >= MAX_WAITING) throw new Error("too many outputs are being made; tell the user to wait for them");
 
-    if ((this.turn.started ?? 0) >= MAX_PER_MESSAGE) throw new Error(`at most ${MAX_PER_MESSAGE} outputs per message; tell the user which ones are left`);
+    const most = this.turn.run ? MAX_PER_RUN : MAX_PER_MESSAGE;
+    if ((this.turn.started ?? 0) >= most) throw new Error(`at most ${most} outputs per message; tell the user which ones are left`);
     this.turn.started = (this.turn.started ?? 0) + 1;
 
     // Made and paid for, only not delivered: send that one.
     const unsent = a.again ? undefined : this.jobs.findLast((j) => j.key === key && j.state === "failed" && j.reason === "send_failed");
     if (unsent && (await Bun.file(this.made(unsent.id)).exists())) {
-      Object.assign(unsent, { state: "queued", reason: undefined, told: false, at: new Date().toISOString(), trace: this.turn.trace, replyTo: this.turn.replyTo });
+      Object.assign(unsent, { state: "queued", reason: undefined, told: false, at: new Date().toISOString(), trace: this.turn.trace, replyTo: this.turn.replyTo, grant: paying.getStore() });
       await this.save();
       this.enqueue(unsent);
       return { id: unsent.id, status: "it was ready; being sent now" };
@@ -202,8 +235,8 @@ export class Outputs {
     const id = `o${this.jobs.length + 1}`;
     const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && kind in WRITTEN); // also when only its delivery failed: it is paid for
     const job: Job = {
-      id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo,
-      name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false,
+      id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo, run: this.turn.run,
+      name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false, grant: paying.getStore(),
     };
     // Text that is known now is saved now, so the job does not depend on the source later.
     if (ready) { await Bun.write(this.textFile(id), Bun.file(this.textFile(ready.id))); job.hasText = job.reused = true; }
@@ -214,7 +247,7 @@ export class Outputs {
     this.jobs.push(job);
     await this.save();
     if (ask) {
-      try { await this.out.confirm(`«${label(kind)}» از «${title}» ساخته شود؟ کار سنگینی است و از سکه‌هایت کم می‌شود.`, id, job.replyTo); }
+      try { await this.out.confirm(this.question(job), id, job.replyTo); }
       catch { job.state = "failed"; job.reason = "send_failed"; await this.save(); throw new Error("could not ask the user"); }
       return { id, status: "waiting: the user was just asked with yes/no buttons; do not ask again" };
     }
@@ -222,19 +255,19 @@ export class Outputs {
     return { id, status: "started; it is sent by itself when ready. Tell the user in a few words, do not say it is done" };
   }
 
+  private question(j: Job) { return `«${label(j.kind)}» از «${j.title}» ساخته شود؟ کار سنگینی است و از سکه‌هایت کم می‌شود.`; }
   private expired(j: Job) { return j.state === "confirm" && Date.now() - Date.parse(j.at) > CONFIRM_MS; }
 
-  /** The user's tap. Returns the text that replaces the question. */
+  /** The user's tap. Returns the text that replaces the question; a second tap (the first answer got lost) gets the same text and does nothing. */
   async answer(id: string, yes: boolean): Promise<string> {
     const j = this.jobs.find((x) => x.id === id);
-    if (!j || j.state !== "confirm") return "این درخواست قبلا جواب گرفته است.";
-    const old = this.expired(j);
-    j.state = yes && !old ? "queued" : "declined";
+    if (!j || j.state !== "confirm") return j?.said ?? "این درخواست قبلا جواب گرفته است.";
+    const old = this.expired(j), go = yes && !old;
+    j.state = go ? "queued" : "declined";
+    j.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو." : go ? `در حال ساخت «${label(j.kind)}»؛ آماده که شد همین‌جا می‌فرستم.` : "باشد، نساختم.";
     await this.save();
-    if (old) return "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو.";
-    if (!yes) return "باشد، نساختم.";
-    this.enqueue(j);
-    return `در حال ساخت «${label(j.kind)}»؛ آماده که شد همین‌جا می‌فرستم.`;
+    if (go) this.enqueue(j);
+    return j.said;
   }
 
   // --- the work
@@ -244,7 +277,7 @@ export class Outputs {
     while (this.running < PARALLEL && this.waiting.length) {
       const j = this.waiting.shift()!;
       this.running++;
-      void this.run(j).catch((e) => console.error(JSON.stringify({ event: "agent.output_lost", id: j.id, reason: (e as Error).name }))).finally(() => { this.running--; this.pump(); });
+      void payWith(j.grant, () => this.run(j)).catch((e) => console.error(JSON.stringify({ event: "agent.output_lost", id: j.id, reason: (e as Error).name }))).finally(() => { this.running--; this.pump(); });
     }
   }
   /** Resolves when nothing is being made (tests). */
@@ -258,7 +291,7 @@ export class Outputs {
       const kept = Bun.file(this.made(j.id));
       const made = (await kept.exists()) ? { bytes: await kept.bytes(), amount: 0 } : j.kind in MEDIA ? await this.makeMedia(j) : await this.makeText(j);
       if (made && made.bytes.length > 49_000_000) throw new EngineError("too_large");
-      if (made) await Bun.write(this.made(j.id), made.bytes); // a restart here resends it instead of paying again
+      if (made) { await Bun.write(`${this.made(j.id)}.tmp`, made.bytes); await rename(`${this.made(j.id)}.tmp`, this.made(j.id)); } // a restart here resends it instead of paying again
       j.state = "sending";
       await this.save();
       await this.send(j, made);
@@ -326,8 +359,13 @@ export class Outputs {
     });
   }
   private async deliver(go: () => Promise<unknown>): Promise<void> {
-    for (let i = 0; ; i++) {
-      try { await go(); return; } catch { if (i === 2) throw new EngineError("send_failed"); await Bun.sleep(this.retryMs * 4 ** i); }
+    for (let i = 0, until = Date.now() + SEND_MS; ; i++) {
+      try { await go(); return; } catch (e) {
+        // While the bot is away the paid result waits for it; other failures are of this message.
+        const away = e instanceof BotError && e.away && Date.now() < until;
+        if (i >= 2 && !away) throw new EngineError("send_failed");
+        await Bun.sleep(this.retryMs * Math.min(4 ** i, 30));
+      }
     }
   }
 
@@ -337,6 +375,7 @@ export class Outputs {
     await this.save().catch(() => undefined);
     if (reason !== "send_failed") await rm(this.made(j.id), { force: true });
     this.log(j, started);
+    if (j.run && reason === "insufficient_quota") await this.onBroke?.(j.run).catch(() => undefined);
     // If Telegram is down too, news() tells the agent, which tells the user in the next turn.
     await this.deliver(() => this.out.text(`«${label(j.kind)}» از «${j.title}» ${reason === "send_failed" ? "ساخته شد ولی فرستاده نشد؛ دوباره بگو تا بفرستم." : `ساخته نشد. ${REASONS[reason] ?? "مشکل از سمت ما بود؛ کمی بعد دوباره بگو."}`}`, j.replyTo)).catch(() => undefined);
   }
@@ -344,7 +383,7 @@ export class Outputs {
   /** Counts and kinds only: no title, no text. */
   private log(j: Job, started: number) {
     console.log(JSON.stringify({
-      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: "bot", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
+      at: new Date().toISOString(), event: "agent.output", trace: j.trace, actor: this.actor, surface: isApp(j.replyTo) ? "app" : "bot", version: this.version, job: j.id, kind: j.kind, format: j.kind in MEDIA ? EXT[j.kind] : j.format,
       language: j.language, status: j.state === "done" ? "ok" : "failed", reason: j.reason, reused: !!j.reused, engine_task: j.engineTask, amount: j.amount ?? 0, ms: Date.now() - started, since_request_ms: Date.now() - Date.parse(j.at),
     }));
   }

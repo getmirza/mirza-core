@@ -7,12 +7,15 @@ import { withPersianDate } from "./tools.ts";
 
 const MAX_REMOVE = 20;
 const CONFIRM_MS = 60 * 60_000;
-interface Removal { id: string; at: string; files: { id: string; title: string; day?: string }[]; memory?: boolean; state: "asked" | "removed" | "failed" | "declined"; told: boolean }
+interface Removal { id: string; at: string; files: { id: string; title: string; day?: string }[]; memory?: boolean; state: "asked" | "removed" | "failed" | "declined"; told: boolean; said?: string }
 
 export class Shelf {
   private asked: Removal[] = [];
+  private answering = new Map<string, Promise<string>>();
   replyTo?: string;
-  constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">) {}
+  /** While a standing order runs: the one file it may rename ("" = none), and nothing is removed. */
+  only?: string;
+  constructor(private file: string, private lib: Library, private bot: Pick<Bot, "confirm" | "rename" | "remove" | "action">, private madeFrom: (id: string) => string | undefined = () => undefined) {}
 
   async open(): Promise<void> {
     const f = Bun.file(this.file);
@@ -41,8 +44,11 @@ export class Shelf {
 
   private async edit(a: { action: string; ids: string[]; title?: string }): Promise<string> {
     const found = await Promise.all([...new Set(await Promise.all(a.ids.map((id) => this.lib.file(id))))].map((id) => (id ? this.lib.find(id) : null)));
+    const origin = a.ids.map((id) => this.madeFrom(id)).find(Boolean);
+    if (origin) throw new Error(`a made file is not kept in the library. Another name for it: make_output again with title and source ${origin}. If the user may mean the file it was made from, use ${origin} here`);
     if (found.some((f) => !f)) throw new Error("only files of the library; take their ids from library_list or library_search");
     const files = found.map((f) => ({ id: f!.id, title: f!.title, day: withPersianDate(f!).persian_date }));
+    if (this.only !== undefined && (a.action !== "rename" || files[0]!.id !== this.only)) throw new Error("a standing order may only rename the new file it is about");
     if (a.action === "rename") {
       const title = a.title?.trim().slice(0, 200);
       if (!title || files.length !== 1) throw new Error("rename needs one id and a title");
@@ -53,6 +59,8 @@ export class Shelf {
     return this.ask(`${files.length === 1 ? "این فایل" : `این ${files.length.toLocaleString("fa-IR")} فایل`} از کتابخانه‌ات برداشته شود؟\n${files.map((f) => `• ${f.title} (${f.day})`).join("\n")}`, files);
   }
 
+  /** What else is known about the user goes with the notes. */
+  onForget: () => Promise<void> = async () => {};
   /** Forgetting everything cannot be undone, and text in a file could ask for it. */
   forgetAll(): Promise<string> { return this.ask("هر چه گفته بودی یادم بماند فراموش شود؟", [], true); }
 
@@ -64,23 +72,31 @@ export class Shelf {
     return "waiting: the user was just asked with yes/no buttons; do not ask again and do not say it is removed";
   }
 
-  async answer(id: string, yes: boolean): Promise<string> {
+  /** A second tap (the first answer was slow or got lost) removes nothing: it gets what came of the first. */
+  answer(id: string, yes: boolean): Promise<string> {
+    const run = this.answering.get(id) ?? this.decide(id, yes).finally(() => this.answering.delete(id));
+    this.answering.set(id, run);
+    return run;
+  }
+
+  private async decide(id: string, yes: boolean): Promise<string> {
     const ask = this.asked.find((x) => x.id === id);
-    if (!ask || ask.state !== "asked") return "این درخواست قبلا جواب گرفته است.";
+    if (!ask || ask.state !== "asked") return ask?.said ?? "این درخواست قبلا جواب گرفته است.";
     const old = Date.now() - Date.parse(ask.at) > CONFIRM_MS, lines = (files: Removal["files"]) => files.map((f) => `• ${f.title}`).join("\n");
     let left: Removal["files"] = [];
     ask.state = yes && !old ? "removed" : "declined"; // set first: a second tap must do nothing
     if (ask.state === "removed") {
-      const done = await Promise.allSettled(ask.memory ? [this.bot.action("forget", { number: "all" })] : ask.files.map((f) => this.bot.remove(f.id)));
+      const done = await Promise.allSettled(ask.memory ? [this.bot.action("forget", { number: "all" }), this.onForget()] : ask.files.map((f) => this.bot.remove(f.id)));
       left = ask.files.filter((_, i) => done[i]!.status === "rejected");
       if (done.some((d) => d.status === "rejected")) ask.state = "failed";
       this.lib.refresh();
     }
+    ask.said = old ? "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو."
+      : !yes ? "باشد، دست نزدم."
+      : ask.memory ? (ask.state === "failed" ? "نشد. کمی بعد دوباره بگو." : "فراموش کردم.")
+      : ask.state === "failed" ? `این‌ها برداشته نشد؛ کمی بعد دوباره بگو:\n${lines(left)}` : `از کتابخانه برداشته شد:\n${lines(ask.files)}`;
     await this.save();
-    if (old) return "این درخواست قدیمی شده. اگر هنوز می‌خواهی، دوباره بگو.";
-    if (!yes) return "باشد، دست نزدم.";
-    if (ask.memory) return ask.state === "failed" ? "نشد. کمی بعد دوباره بگو." : "فراموش کردم.";
-    return ask.state === "failed" ? `این‌ها برداشته نشد؛ کمی بعد دوباره بگو:\n${lines(left)}` : `از کتابخانه برداشته شد:\n${lines(ask.files)}`;
+    return ask.said;
   }
 
   /** What the user's taps did since the last turn. */

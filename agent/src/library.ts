@@ -5,7 +5,7 @@ export interface Source {
   kind: string;
   date: string;
   minutes?: number;
-  state: string;
+  state: string; file_type?: string;
 }
 export interface Passage {
   id: string;
@@ -13,7 +13,11 @@ export interface Passage {
   date: string;
   offset: number;
   text: string;
+  /** Where in the recording it is said, in seconds. */
+  second?: number;
 }
+/** A place in a text and the second of the recording it is said at. */
+export interface Moment { offset: number; second: number }
 export interface Library {
   list(opts: { kind?: string; after?: string; before?: string; limit: number }): Promise<Source[]>;
   search(query: string, limit: number): Promise<Passage[]>;
@@ -22,6 +26,8 @@ export interface Library {
   find(id: string): Promise<Source | null>;
   /** The engine task that holds the file's sound and timings, for subtitles, audio and video. */
   task(id: string): Promise<{ type: "transcribe" | "youtube"; uid: string } | undefined>;
+  /** Where the sentences of a recording are in its text, in order; empty for other files. */
+  moments(id: string): Promise<Moment[]>;
   /** The library file behind any id: a message (m12) leads to the file it shows. */
   file(id: string): Promise<string | undefined>;
   /** The file an engine task belongs to. */
@@ -31,11 +37,38 @@ export interface Library {
   history(query: string, limit: number): Promise<{ date: string; role: string; text: string }[]>;
 }
 
+/** Ids of files the bot itself keeps start with this; the others are the engine's. */
+export const DOC = "doc-";
+
+/**
+ * Finds each spoken sentence in the text, which may be laid out differently
+ * (speaker names, line breaks): only letters and digits are compared.
+ */
+export function placeMoments(text: string, spoken: { start: number; text: string }[]): Moment[] {
+  const at: number[] = [];
+  let letters = "";
+  for (let i = 0; i < text.length; i++) if (/[\p{L}\p{N}]/u.test(text[i]!)) { letters += text[i]; at.push(i); }
+  const out: Moment[] = [];
+  let from = 0;
+  for (const s of spoken) {
+    const start = s.text.replace(/[^\p{L}\p{N}]/gu, "").slice(0, 24);
+    // Not too far ahead: the same words said much later must not swallow the rest.
+    const found = start ? letters.slice(from, from + 2_000).indexOf(start) : -1;
+    if (found < 0) continue;
+    from += found;
+    out.push({ offset: at[from]!, second: Math.floor(s.start) });
+    from += start.length;
+  }
+  return out;
+}
+export const secondAt = (moments: Moment[], offset: number): number | undefined =>
+  (moments.findLast((m) => m.offset <= offset) ?? moments[0])?.second;
+
 /** Lets the ids of chat messages (m12) work wherever a file id does. */
-export function withMessages(lib: Library, message: (id: string) => Promise<{ title: string; text: string; task_uid: string } | null>): Library {
+export function withMessages(lib: Library, message: (id: string) => Promise<{ title: string; text: string; task_uid: string; file_id?: string } | null>): Library {
   const get = async (id: string) => (/^m\w+$/.test(id) ? await message(id.slice(1)) : null);
   const source = (id: string, title: string): Source => ({ id, title: title || "پیام", kind: "message", date: new Date().toISOString(), state: "text_ready" });
-  const file = async (id: string) => { const m = await get(id); return m ? (m.task_uid ? lib.byTask(m.task_uid) : undefined) : id; };
+  const file = async (id: string) => { const m = await get(id); return m ? m.file_id || (m.task_uid ? lib.byTask(m.task_uid) : undefined) : id; };
   return {
     ...lib,
     file,
@@ -45,6 +78,7 @@ export function withMessages(lib: Library, message: (id: string) => Promise<{ ti
       return m ? { source: source(id, m.title), text: m.text.slice(offset, offset + chars), total: m.text.length } : lib.read(id, offset, chars);
     },
     task: async (id) => { const f = await file(id); return f ? lib.task(f) : undefined; },
+    moments: async (id) => (/^m\w+$/.test(id) ? [] : lib.moments(id)),
   };
 }
 
