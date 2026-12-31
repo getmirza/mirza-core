@@ -3,16 +3,26 @@
  * messenger; every call here carries a grant it signed for one user and chat,
  * so the agent can act for, charge and write to that user only.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DOC } from "./library.ts";
 import type { Delivery, Shown } from "./outputs.ts";
+
+/** The grant of the message or job that is worked on: it says who pays, also when newer messages came since. */
+export const paying = new AsyncLocalStorage<string>();
+const expired = (grant: string): boolean => {
+  try { return JSON.parse(Buffer.from(grant.split(".")[0]!, "base64url").toString()).exp * 1000 < Date.now(); } catch { return false; }
+};
+export const payWith = <T>(grant: string | undefined, go: () => T): T => (grant && !expired(grant) ? paying.run(grant, go) : go());
 
 export class BotError extends Error {
   constructor(public status: number) { super(`bot_${status || "unreachable"}`); }
 }
 
 export class Bot implements Delivery {
-  /** `grant` is replaced by every new message, so long jobs use the newest one. */
-  constructor(readonly base: string, public grant: string) {}
+  constructor(readonly base: string, private newest: string) {}
+  /** The newest one is only for work that has none of its own, or whose own ran out. */
+  get grant(): string { return paying.getStore() ?? this.newest; }
+  set grant(value: string) { this.newest = value; }
 
   auth = (): Record<string, string> => ({ authorization: `Bearer ${this.grant}` });
 

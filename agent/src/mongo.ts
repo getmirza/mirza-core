@@ -30,9 +30,10 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
   // The first is this bot's own; the test bot also reads the main bot's, so the chat before it is known.
   const bots = (process.env.BOT_DBS ?? "mirza-bot").split(",").map((name) => client.db(name));
   type Task = { type: "transcribe" | "youtube"; uid: string };
-  let cache: { at: number; sources: Source[]; tasks: Map<string, Task>; texts: Map<string, string>; index: Piece[] } | null = null;
+  interface Data { sources: Source[]; tasks: Map<string, Task>; texts: Map<string, string>; index: Piece[] }
+  let cache: { at: number; data: Promise<Data> } | null = null;
 
-  const build = async () => {
+  const build = async (): Promise<Data> => {
     const rows = await db.collection("library_sources").find({ user_id: userId, is_deleted: { $ne: true } }).sort({ created_at: -1 }).toArray();
     const texts = new Map<string, string>();
     for (const [kind, name] of Object.entries(JOBS)) {
@@ -57,9 +58,15 @@ export function mongoLibrary(client: MongoClient, userId: string, platform: stri
     sources.sort((a, b) => b.date.localeCompare(a.date));
     const tasks = new Map<string, Task>();
     for (const r of rows) for (const t of r.task_refs ?? []) if (t.kind === "transcribe" || t.kind === "youtube") tasks.set(r.uid, { type: t.kind, uid: t.uid });
-    return { at: Date.now(), sources, tasks, texts, index: sources.flatMap((s) => pieces(s, texts.get(s.id) ?? "")) /* a file without text is still found by its title */ };
+    return { sources, tasks, texts, index: sources.flatMap((s) => pieces(s, texts.get(s.id) ?? "")) /* a file without text is still found by its title */ };
   };
-  const data = async () => (cache && Date.now() - cache.at < REFRESH_MS ? cache : (cache = await build()));
+  // Tools that run side by side share one reading of the library.
+  const data = (): Promise<Data> => {
+    if (cache && Date.now() - cache.at < REFRESH_MS) return cache.data;
+    const mine = (cache = { at: Date.now(), data: build() });
+    mine.data.catch(() => { if (cache === mine) cache = null; });
+    return mine.data;
+  };
 
   return {
     list: async ({ kind, after, before, limit }) =>

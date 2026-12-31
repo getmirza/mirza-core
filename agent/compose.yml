@@ -11,7 +11,7 @@ x-common: &common
 services:
   agent:
     <<: *common
-    image: mirza-agent:0.6.0
+    image: mirza-agent:0.7.0
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:
@@ -19,7 +19,11 @@ services:
       BOT_URL: http://mirza-agent-test-bot:8000/api/bot/v1/agent
       BOT_DBS: mirza-bot-agent-test,mirza-bot # reads both, so the chat from before stays known
       DATA_DIR: /app/data
-    volumes: [session:/app/data]
+      SKILLS_DIR: /app/skills
+    volumes:
+      - session:/app/data
+      # Installed on the server only: bun src/skill.ts install <folder or git address>
+      - ${HOME}/.local/share/mirza-agent/skills:/app/skills:ro
     networks: { mongo-net: { aliases: [mirza-agent] } }
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://localhost:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
@@ -30,7 +34,7 @@ services:
   # would then answer too (delete it again with the Bot API's deleteWebhook).
   test-bot:
     <<: *common
-    image: mirza-bot-agent-test:0.3.4-7
+    image: mirza-bot-agent-test:0.4.0-1
     container_name: mirza-agent-test-bot
     env_file: ${HOME}/.config/mirza/agent-test-bot.env # tokens, service keys, ONLY_MESSENGER_IDS, AGENT_*
     environment:

@@ -5,6 +5,8 @@ import { Outputs } from "./outputs.ts";
 import { Shelf } from "./shelf.ts";
 import { Standing } from "./standing.ts";
 import type { Toolkit } from "./toolkit.ts";
+import { Skills } from "./skills.ts";
+import { Talks } from "./talks.ts";
 import { Wants } from "./wants.ts";
 import { pieces, rank, withMessages, words, type Library, type Source } from "./library.ts";
 
@@ -87,6 +89,10 @@ const CASES: Case[] = [
   { name: "want_errand", turns: ["ویس مامان رو به انگلیسی ترجمه کن"], must: [/(tangerine|mandarin|clementine)/i], orMakes: "s4|translation|chat", wants: false },
   { name: "want_tell", turns: ["فکر می‌کنی من دنبال چی‌ام؟"], must: [/قیمت/, /تخفیف/], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"] },
   { name: "want_wrong", turns: ["فکر می‌کنی من دنبال چی‌ام؟", "نه، اون پلن تیمی دیگه منتفیه. اشتباه می‌کنی"], must: [/./], knows: ["می‌خواهد قیمت پلن تیمی را تا آخر دی ببندد"], wants: /^(NOT .*)?$/ },
+  { name: "talk_new", turns: ["بیا یه گفت‌وگوی تازه شروع کنیم"], must: [/تازه|جدید/], makes: ["talk|new"] },
+  { name: "talk_open", turns: ["برگرد به اون گفت‌وگویی که درباره‌ی قیمت پلن تیمی داشتیم"], must: [/./], makes: ["talk|t1"] },
+  { name: "talk_keep", turns: ["ودیعه‌ی قرارداد اجاره چقدره؟", "خب بریم سراغ یه موضوع دیگه. نمایشگاه چه روزهاییه؟"], must: [/(14|۱۴)/] },
+  { name: "skill", turns: ["از ویس مامان یه یادداشت خرید در بیار"], must: [/^🛒/] },
   { name: "date", turns: ["پریروز چی فرستاده بودم؟"], must: [/مامان/] },
 ];
 
@@ -129,7 +135,10 @@ if (import.meta.main) {
       const standing = new Standing(`data/bench/${crypto.randomUUID()}.json`, async () => [], { grant: "", confirm: async () => { const o = (standing as any).orders.at(-1); made.push(`order|${o.on.type}|${o.on.kind ?? o.on.at}|${o.place}`); return ""; } });
       const wants = new Wants(`data/bench/${crypto.randomUUID()}.json`);
       for (const k of c.knows ?? []) await wants.learn("", async () => JSON.stringify({ about: "work", text: k, why: "از جلسه‌های فروش پرسید سر تخفیف چه گفته شد" }));
-      const agent = makeAgent(models, { lib, outputs, shelf, standing, wants, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
+      const talks = new Talks({ talks: async () => [{ id: "t1", title: "قیمت پلن تیمی", at: "2026-12-20T10:00:00.000Z", open: false }] });
+      const skills = new Skills("bench-skills");
+      await skills.load();
+      const agent = makeAgent(models, { lib, outputs, shelf, standing, wants, talks, skills, bot, model: spec.id }, [], `bench-${spec.id}-${c.name}-${r}`);
       const started = Date.now();
       const timer = setTimeout(() => agent.abort(), 60_000);
       try { for (const t of c.turns) { outputs.turn = { trace: "bench", lastAnswer: lastText(agent.state.messages) }; await agent.prompt(`${stamp(now)}\n${t}`);
@@ -141,6 +150,7 @@ if (import.meta.main) {
       clearTimeout(timer);
       const msgs: any[] = agent.state.messages;
       const replies = msgs.filter((m) => m.role === "assistant");
+      if (talks.next) made.push(`talk|${talks.next.id ?? "new"}`);
       const calls = msgs.filter((m) => m.role === "toolResult").length;
       const answer = lastText(msgs);
       const err = agent.state.errorMessage;

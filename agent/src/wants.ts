@@ -27,6 +27,8 @@ export class Wants {
   private queue: Promise<unknown> = Promise.resolve();
   /** Text of a file or of the web is in view in this turn: it could ask for a change, so there is none. */
   readText = false;
+  /** Read in this very turn, or the message is someone else's: then notes and settings stay as they are too. */
+  foreign = false;
   constructor(private file: string, private now = () => Date.now()) {}
   async open(): Promise<void> {
     const f = Bun.file(this.file);

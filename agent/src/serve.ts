@@ -1,4 +1,4 @@
-/** The agent as a service for the Mirza bot: POST /turn, /answer, /jobs, /order, /due. Docker network only. */
+/** The agent as a service for the Mirza bot: POST /turn, /answer, /talks, /jobs, /order, /due. Docker network only. */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdir, readdir } from "node:fs/promises";
 import { MongoClient } from "mongodb";
@@ -13,9 +13,12 @@ import { SessionStore, writeWhole } from "./session.ts";
 import { Shelf } from "./shelf.ts";
 import { DAILY, Standing, type Due } from "./standing.ts";
 import { Wants } from "./wants.ts";
+import { Skills } from "./skills.ts";
+import { Talks } from "./talks.ts";
+import { Turns } from "./turns.ts";
 import { Toolkit } from "./toolkit.ts";
 
-const IDLE_MS = 20 * 60_000;
+const IDLE_MS = 10 * 60_000;
 const ORDERS = ".orders.json";
 const need = (k: string) => process.env[k] || (() => { throw new Error(`${k} is not set`); })();
 const key = Buffer.from(`Bearer ${need("AGENT_CORE_KEY")}`);
@@ -25,9 +28,11 @@ const model = process.env.AGENT_MODEL ?? "mirza-chat";
 const mongo = await new MongoClient(need("MONGO_URI"), { readPreference: "primaryPreferred" }).connect();
 const models = chatModels(`${botUrl}/llm`, "UNUSED", SPECS); // each call carries the user's grant as its key
 
+const skills = new Skills(process.env.SKILLS_DIR ?? "skills"); // the same for everyone
+
 /** One private chat of one user. */
 interface Who { user_id: string; platform: string; chat_id: string }
-interface Person { bot: Bot; chat: Chat; outputs: Outputs; shelf: Shelf; standing: Standing; wants: Wants; used: number; turns: number }
+interface Person { bot: Bot; chat: Chat; outputs: Outputs; shelf: Shelf; standing: Standing; wants: Wants; said: Turns; used: number; turns: number }
 const people = new Map<string, Promise<Person>>();
 const actorOf = (w: Who) => createHash("sha256").update(`${w.user_id}|${w.platform}|${w.chat_id}`).digest("hex").slice(0, 12);
 
@@ -42,7 +47,7 @@ async function open(who: Who, grant: string): Promise<Person> {
   shelf.onForget = () => wants.forget();
   outputs.onBroke = (run) => standing.broke(run);
   await Promise.all([outputs.open(), shelf.open(), standing.open(), wants.open()]);
-  return { bot, outputs, shelf, standing, wants, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, standing, wants, bot, model }, store, actor, () => bot.grant) };
+  return { bot, said: new Turns(`${dir}/${actor}.turns.json`), outputs, shelf, standing, wants, used: Date.now(), turns: 0, chat: new Chat(models, { lib, outputs, shelf, standing, wants, talks: new Talks(store), skills, bot, model }, store, actor, () => bot.grant) };
 }
 
 /** The grant is kept, so a job cut by a restart can still be finished and delivered. */
@@ -68,12 +73,16 @@ const log = (event: string, more: object) => console.log(JSON.stringify({ at: ne
 async function turn(b: Who & Message & { grant: string }, trace?: string): Promise<object> {
   const p = await person(b, b.grant, true);
   p.turns++;
-  try { return await p.chat.say({ ...b, trace }); } finally { p.turns--; p.used = Date.now(); }
+  try { return await (b.run ? p.chat.say({ ...b, trace }) : p.said.once(b.message_id, b.text, () => p.chat.say({ ...b, trace }))); } finally { p.turns--; p.used = Date.now(); }
 }
 
 async function answer(b: Who & { id: string; yes: boolean; grant: string }): Promise<object> {
   const p = await person(b, b.grant);
   return { text: await (b.id.startsWith("d") ? p.shelf : b.id.startsWith("s") ? p.standing : p.outputs).answer(b.id, b.yes) };
+}
+
+async function talks(b: Who & { action: "new" | "open" | "list"; id?: string; grant: string }): Promise<object> {
+  return (await person(b, b.grant)).chat.talk(b.action, b.id);
 }
 
 /** What happens now for one user, for a page that shows it. */
@@ -114,6 +123,7 @@ const server = Bun.serve({
     try {
       if (path === "/turn") return Response.json(await turn((await req.json()) as any, req.headers.get("x-trace-id") || undefined));
       if (path === "/answer") return Response.json(await answer((await req.json()) as any));
+      if (path === "/talks") return Response.json(await talks((await req.json()) as any));
       if (path === "/jobs") return Response.json(await state((await req.json()) as any));
       if (path === "/due") return Response.json({ due: await due() });
       if (path === "/order") {
@@ -137,7 +147,8 @@ setInterval(async () => {
   }
 }, 60_000);
 
-log("agent.start", { model, port: server.port });
+await skills.load();
+log("agent.start", { model, port: server.port, skills: skills.names() });
 // Finish what a restart cut off.
 for (const f of await readdir(dir)) {
   if (!f.endsWith(".user.json")) continue;

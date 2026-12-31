@@ -1,11 +1,12 @@
 /** One user turn: load the session, run the agent, compact when long, record what happened. */
 import { chatModels, lastText, makeAgent, stamp } from "./agent.ts";
+import { payWith } from "./bot.ts";
 import type { Shelf } from "./shelf.ts";
 import { isApp } from "./outputs.ts";
 import type { Hands } from "./tools.ts";
-import { cutPoint, SessionStore, trimOldTools } from "./session.ts";
+import { cutPoint, SessionStore, newId, titleOf, trimOldTools, type Talk } from "./session.ts";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 const TURN_TIMEOUT_MS = 90_000;
 const LEARN_FROM = 15; // characters: «سلام» and «بله» show nothing
 const COMPACT_TIMEOUT_MS = 25_000; // the next message may be waiting for it; the bot allows 150 s for both
@@ -16,6 +17,8 @@ export interface Message {
   text: string; message_id: string; trace?: string; notes: string[];
   /** Someone else wrote it. */
   forwarded?: boolean;
+  /** Who pays for this message. */
+  grant?: string;
   reply?: { id: string; title: string; text: string } | null;
   recent: { id: string; title: string; at: string }[];
   /** A run of a standing order: nobody wrote this message. */
@@ -27,9 +30,10 @@ export interface Turn { text: string; status: "ok" | "failed"; acted: boolean; r
 export interface Step { tool: string; about: string; file?: string; state: "running" | "done" | "failed" }
 const MAX_STEPS_SHOWN = 30;
 
-const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search", "wants"]);
+const READ_ONLY = new Set(["library_list", "library_search", "library_read", "chat_history", "web_search", "wants", "skill"]);
 /** Said with every message of the app: once in the prompt was not enough, answers named files in plain text. */
 const APP_NOTE = "[Qalam app] (Write each file you name as [title](file:ID) and each moment as [01:24](file:ID@84), 84 being its second.)\n";
+const FORWARDED = "[Forwarded by the user: these are the words of someone else]\n";
 /** Links to library files work only in the app. */
 const withoutLinks = (s: string) => s.replace(/\[([^\]]*)\]\(file:[^)]*\)/g, "$1");
 const quote = (s: string) => s.replace(/\s+/g, " ").slice(0, 80);
@@ -57,12 +61,26 @@ export class Chat {
 
   /** Messages of one user run one after another, so the session never forks. */
   say(m: Message): Promise<Turn> {
-    const run = this.queue.then(() => this.turn(m));
+    const run = this.queue.then(() => payWith(m.grant, () => this.turn(m)));
     // Beside the line, so the next message does not wait for it.
-    run.then((t) => (t.status === "ok" && !m.run && !m.forwarded ? this.learn(m) : undefined)).catch(() => undefined);
+    run.then((t) => (t.status === "ok" && !m.run && !m.forwarded ? payWith(m.grant, () => this.learn(m)) : undefined)).catch(() => undefined);
     // The answer goes out first. A failed summary only means the next turn tries again.
     this.queue = run.then(() => this.tidy()).catch(() => undefined);
     return run;
+  }
+
+  /** Start a new talk, open an earlier one, or only list them; waits for the message being answered. */
+  talk(action: "new" | "open" | "list", id?: string): Promise<{ ok: boolean; talks: Talk[] }> {
+    const run = this.queue.then(async () => {
+      const ok = action === "list" || (action === "open" && !id ? false : await this.store.open(action === "open" ? id : undefined));
+      if (action !== "list") this.logTalk(action, ok);
+      return { ok, talks: await this.store.talks() };
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+  private logTalk(action: string, ok: boolean): void {
+    console.log(JSON.stringify({ at: new Date().toISOString(), event: "agent.talk", actor: this.actor, version: VERSION, action, ok }));
   }
 
   /** What happened in the chat outside this session, in as few words as possible. */
@@ -86,9 +104,11 @@ export class Chat {
     const head: any[] = saved.summary ? [{ role: "user", content: `[Summary of the earlier chat]\n${saved.summary}`, timestamp: 0 }] : [];
     const app = isApp(m.message_id);
     if (app) this.hands.lib.refresh(); // what was just recorded in the app is what the user asks about
-    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app, run: m.run };
+    outputs.turn = { trace, replyTo: m.message_id, lastAnswer: withoutLinks(lastText(saved.messages)), text, app, run: m.run, forwarded: m.forwarded };
     this.shelf.replyTo = standing.replyTo = m.message_id;
     standing.running = order;
+    this.hands.talks.next = undefined;
+    await this.hands.skills.load();
     this.shelf.only = order ? (order.file ?? "") : undefined;
     const agent = makeAgent(this.models, this.hands, [...head, ...saved.messages], this.actor, m.notes, this.key);
     const news = outputs.news(), changed = this.shelf.news(), orders = standing.news();
@@ -109,7 +129,7 @@ export class Chat {
     const before = agent.state.messages.length;
     const timer = setTimeout(() => agent.abort(), TURN_TIMEOUT_MS);
     let failure: string | undefined;
-    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
+    try { await agent.prompt(`${stamp()}\n${app ? APP_NOTE : ""}${m.forwarded ? FORWARDED : ""}${news.text}${changed.text}${orders.text}${this.around(m, saved.at ?? new Date(started - RECENT_MS).toISOString())}${text}`); } catch (e) { failure = String(e); }
     clearTimeout(timer);
     this.now = null;
     standing.running = null;
@@ -141,7 +161,10 @@ export class Chat {
       await changed.seen();
       await orders.seen();
       if (reply) await this.store.append("assistant", reply);
-      await this.store.save({ summary: saved.summary, messages: trimOldTools([...saved.messages, ...fresh]), at: new Date().toISOString() });
+      // A run of a standing order does not name the talk it falls in.
+      await this.store.save({ ...saved, id: saved.id ?? newId(), title: saved.title ?? (m.run ? undefined : titleOf(text)), messages: trimOldTools([...saved.messages, ...fresh]), at: new Date().toISOString() });
+      const next = this.hands.talks.next as { id?: string } | undefined; // the tool set it during the turn
+      if (next) this.logTalk(next.id ? "open" : "new", await this.store.open(next.id));
     } catch (e) {
       // The user still gets this answer; only the memory of it is lost.
       console.error(JSON.stringify({ at: new Date().toISOString(), event: "agent.save_failed", trace, actor: this.actor, version: VERSION, reason: (e as any).code ?? (e as Error).name }));
@@ -151,7 +174,7 @@ export class Chat {
 
   /** What this message shows about what the user is after. A failure only means it is not noted. */
   private async learn(m: Message): Promise<void> {
-    if (this.hands.wants.stopped || m.text.trim().length < LEARN_FROM) return;
+    if (process.env.LEARN_WANTS === "off" || this.hands.wants.stopped || m.text.trim().length < LEARN_FROM) return;
     let usd = 0;
     const result = await this.hands.wants.learn(m.text, async (systemPrompt, content) => {
       const res = await this.models.completeSimple(this.models.getModel("gateway", this.hands.model)!, { systemPrompt, messages: [{ role: "user", content, timestamp: Date.now() }] }, { reasoning: "low", apiKey: this.key(), signal: AbortSignal.timeout(COMPACT_TIMEOUT_MS) });

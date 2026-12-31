@@ -5,6 +5,7 @@
  */
 import { mkdir, rename, rm } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { paying, payWith } from "./bot.ts";
 import type { Library, Source } from "./library.ts";
 import { EngineError, type EngineFile, type TaskRef, type Toolkit } from "./toolkit.ts";
 
@@ -26,6 +27,7 @@ const EXT: Record<string, string> = { markdown: "md", voice: "mp3", audio: "mp3"
 const CHAT_CHARS = 8_000; // longer text goes out as a PDF
 const LONG_VOICE_CHARS = 6_000; // about 4 paid speech requests: ask first
 const CONFIRM_MS = 60 * 60_000;
+const KEEP_MS = 60 * 24 * 60 * 60_000;
 const MAX_WAITING = 12;
 const PARALLEL = 3;
 const MAX_PER_RUN = 2; // of a standing order: nobody is there to stop it
@@ -37,7 +39,7 @@ export interface Job {
   id: string; at: string; key: string; textKey: string; trace: string; kind: Kind; format: Format; language?: string;
   source: string; title: string; name: string; task?: TaskRef; replyTo?: string;
   state: "confirm" | "queued" | "working" | "sending" | "done" | "failed" | "declined";
-  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; /** The run of a standing order that asked for it. */ run?: string; message?: string; reused?: boolean; amount?: number; said?: string;
+  engineTask?: string; submitted?: boolean; hasText?: boolean; reason?: string; told: boolean; /** The run of a standing order that asked for it. */ run?: string; message?: string; reused?: boolean; amount?: number; said?: string; /** Who pays. */ grant?: string; pruned?: boolean;
 }
 interface Ask { source?: string; kind: Kind; format?: Format; language?: string; text?: string; title?: string; again?: boolean }
 /** A text that is a result: the bot keeps it, with its buttons. */
@@ -68,7 +70,7 @@ export class Outputs {
   private saving: Promise<unknown> = Promise.resolve();
   private asking: Promise<unknown> = Promise.resolve();
   /** Set by the chat for the turn that is running; turns of one user never overlap. */
-  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean } = { trace: "", lastAnswer: "" };
+  turn: { run?: string; trace: string; replyTo?: string; lastAnswer: string; text?: string; started?: number; app?: boolean; forwarded?: boolean } = { trace: "", lastAnswer: "" };
 
   /** Told when an output of a standing order could not be paid. */
   onBroke?: (run: string) => Promise<void>;
@@ -83,6 +85,12 @@ export class Outputs {
   async open(): Promise<void> {
     await mkdir(`${this.dir}/${this.actor}.out`, { recursive: true });
     if (await Bun.file(this.file).exists()) this.jobs = await Bun.file(this.file).json();
+    // Old texts and files leave the disk; the row stays, because ids count the rows.
+    for (const j of this.jobs) {
+      if (!["done", "failed", "declined"].includes(j.state) || Date.now() - Date.parse(j.at) < KEEP_MS || j.pruned) continue;
+      await Promise.all([this.textFile(j.id), this.textFile(`${j.id}.src`), this.made(j.id)].map((f) => rm(f, { force: true })));
+      Object.assign(j, { hasText: false, pruned: true });
+    }
     for (const j of this.jobs.filter((x) => ["queued", "working", "sending"].includes(x.state))) {
       const kept = j.state === "sending" && (await Bun.file(this.made(j.id)).exists());
       const unsure = j.state !== "queued" && !kept && (PAID_ONCE.has(j.kind) || (j.submitted && !j.engineTask && !j.hasText));
@@ -217,7 +225,7 @@ export class Outputs {
     // Made and paid for, only not delivered: send that one.
     const unsent = a.again ? undefined : this.jobs.findLast((j) => j.key === key && j.state === "failed" && j.reason === "send_failed");
     if (unsent && (await Bun.file(this.made(unsent.id)).exists())) {
-      Object.assign(unsent, { state: "queued", reason: undefined, told: false, at: new Date().toISOString(), trace: this.turn.trace, replyTo: this.turn.replyTo });
+      Object.assign(unsent, { state: "queued", reason: undefined, told: false, at: new Date().toISOString(), trace: this.turn.trace, replyTo: this.turn.replyTo, grant: paying.getStore() });
       await this.save();
       this.enqueue(unsent);
       return { id: unsent.id, status: "it was ready; being sent now" };
@@ -227,7 +235,7 @@ export class Outputs {
     const ready = a.again ? undefined : this.jobs.findLast((j) => j.textKey === textKey && j.hasText && kind in WRITTEN); // also when only its delivery failed: it is paid for
     const job: Job = {
       id, at: new Date().toISOString(), key, textKey, trace: this.turn.trace, kind, format, language, source, title, task, replyTo: this.turn.replyTo, run: this.turn.run,
-      name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false,
+      name: `${label(kind)} - ${title}`.replace(/[\\/:*?"<>|\n\r]+/g, " ").slice(0, 80).trim(), state: "queued", told: false, grant: paying.getStore(),
     };
     // Text that is known now is saved now, so the job does not depend on the source later.
     if (ready) { await Bun.write(this.textFile(id), Bun.file(this.textFile(ready.id))); job.hasText = job.reused = true; }
@@ -268,7 +276,7 @@ export class Outputs {
     while (this.running < PARALLEL && this.waiting.length) {
       const j = this.waiting.shift()!;
       this.running++;
-      void this.run(j).catch((e) => console.error(JSON.stringify({ event: "agent.output_lost", id: j.id, reason: (e as Error).name }))).finally(() => { this.running--; this.pump(); });
+      void payWith(j.grant, () => this.run(j)).catch((e) => console.error(JSON.stringify({ event: "agent.output_lost", id: j.id, reason: (e as Error).name }))).finally(() => { this.running--; this.pump(); });
     }
   }
   /** Resolves when nothing is being made (tests). */
@@ -282,7 +290,7 @@ export class Outputs {
       const kept = Bun.file(this.made(j.id));
       const made = (await kept.exists()) ? { bytes: await kept.bytes(), amount: 0 } : j.kind in MEDIA ? await this.makeMedia(j) : await this.makeText(j);
       if (made && made.bytes.length > 49_000_000) throw new EngineError("too_large");
-      if (made) await Bun.write(this.made(j.id), made.bytes); // a restart here resends it instead of paying again
+      if (made) { await Bun.write(`${this.made(j.id)}.tmp`, made.bytes); await rename(`${this.made(j.id)}.tmp`, this.made(j.id)); } // a restart here resends it instead of paying again
       j.state = "sending";
       await this.save();
       await this.send(j, made);
