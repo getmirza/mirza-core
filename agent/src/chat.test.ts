@@ -432,3 +432,9 @@ test("words of someone else in the turn before or in a replied message make no n
   await chat.say(msg("یادت باشد کوتاه جواب بدهی", { reply }));
   expect(noted()).toBe(1);
 });
+
+test("only words about remembering count as the user's own wish", async () => {
+  const { OWN_WISH } = await import("./agent.ts");
+  for (const own of ["یادت باشد کوتاه", "این را یاد بگیر", "به خاطر بسپار", "Remember this"]) expect(OWN_WISH.test(own)).toBe(true);
+  for (const other of ["خیلی زیاد ممنون", "یادداشت جلسه را بده", "دیگه چی گفت؟", "به خاطر باران نشد"]) expect(OWN_WISH.test(other)).toBe(false);
+});

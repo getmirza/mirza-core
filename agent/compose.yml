@@ -11,7 +11,7 @@ x-common: &common
 services:
   agent:
     <<: *common
-    image: mirza-agent:0.7.0-3
+    image: mirza-agent:0.7.0-4
     build: .
     env_file: ${HOME}/.config/mirza/agent.env # AGENT_CORE_KEY, MONGO_URI
     environment:

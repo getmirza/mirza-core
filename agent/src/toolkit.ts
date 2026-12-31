@@ -8,7 +8,7 @@ export class EngineError extends Error {
 const POLL_MS = 1_500;
 const AWAY_MS = 5 * 60_000; // a restart of the bot, with room
 /** No connection was made, so nothing was asked and it is safe to ask again. */
-const notAsked = (e: unknown) => ["ConnectionRefused", "FailedToOpenSocket", "ECONNREFUSED", "ENOTFOUND"].includes((e as any)?.code);
+const notAsked = (e: unknown) => ["ConnectionRefused", "FailedToOpenSocket", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes((e as any)?.code);
 const TEXT_WAIT_MS = 30 * 60_000;
 const VIDEO_WAIT_MS = 45 * 60_000; // the engine cuts one video at a time, so a request may also wait its turn
 const PART_CHARS = 1_500; // one speech request, as in mirza-bot listen.py
